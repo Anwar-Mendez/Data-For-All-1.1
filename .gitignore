@@ -24,11 +24,10 @@ parcel-cache/
 #   AMBIENTES
 # ================================
 
-# Ignorar TODOS los .env
+# Ignorar TODOS los .env (las credenciales NUNCA van al repositorio)
 .env
 .env.*
-# PERO NO IGNORAR .env.local
-!.env.local
+# La única excepción: la plantilla sin valores reales
 !.env.example
 
 # Logs
@@ -67,10 +66,7 @@ coverage/
 *.temp
 *.bak
 
-# Archivos de lock opcionales (usa solo uno)
-package-lock.json
-yarn.lock
-pnpm-lock.yaml
+# Lockfiles: SE VERSIONAN para builds reproducibles (no ignorar)
 
 # Archivos comprimidos grandes
 *.zip

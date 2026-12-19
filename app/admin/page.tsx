@@ -1,12 +1,38 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import AdminNavbar from "@/components/admin-navbar"
 import AdminSidebar from "@/components/admin-sidebar"
 import Petitions from "@/components/admin/petitions"
 import Metrics from "@/components/admin/metrics"
 import { Card } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
+
+const RECENT_FOLIOS_KEY = "df4_recent_folios"
+
+/** Suspende la re-lectura cuando otro documento actualiza el almacén. */
+function subscribeRecentFolios(onChange: () => void) {
+  window.addEventListener("storage", onChange)
+  return () => window.removeEventListener("storage", onChange)
+}
+
+function readRecentFolios(): string {
+  try {
+    return window.localStorage.getItem(RECENT_FOLIOS_KEY) ?? "[]"
+  } catch {
+    return "[]"
+  }
+}
+
+function parseRecentFolios(raw: string): number[] {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((value): value is number => typeof value === "number")
+  } catch {
+    return []
+  }
+}
 
 type H25ServidorPublico = {
   id_sp: number
@@ -135,7 +161,17 @@ export default function AdminPage() {
   const [apiData, setApiData] = useState<ApiResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [recentFolios, setRecentFolios] = useState<number[]>([])
+  // Folios guardados en localStorage (desde TrackingSection).
+  // Se leen como almacén externo para no hacer setState dentro de un efecto.
+  const recentFoliosRaw = useSyncExternalStore(
+    subscribeRecentFolios,
+    readRecentFolios,
+    () => "[]"
+  )
+  const recentFolios = useMemo(
+    () => parseRecentFolios(recentFoliosRaw),
+    [recentFoliosRaw]
+  )
 
   // Datos desde la API
   useEffect(() => {
@@ -154,21 +190,6 @@ export default function AdminPage() {
     }
 
     fetchData()
-  }, [])
-
-  // Folios guardados en localStorage (desde TrackingSection)
-  useEffect(() => {
-    if (typeof window === "undefined") return
-    try {
-      const raw = window.localStorage.getItem("df4_recent_folios")
-      if (!raw) return
-      const parsed = JSON.parse(raw)
-      if (Array.isArray(parsed)) {
-        setRecentFolios(parsed.filter((v) => typeof v === "number"))
-      }
-    } catch (err) {
-      console.error("No se pudieron leer los folios guardados localmente", err)
-    }
   }, [])
 
   // Enriquecer denuncias con info de otras tablas

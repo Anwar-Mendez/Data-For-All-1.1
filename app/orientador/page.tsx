@@ -11,11 +11,15 @@ import { Card } from "@/components/ui/card"
 type CaseType = "corruption" | "poorService" | "information" | "procedure" | "abuse" | null
 type Scope = "federal" | "state" | "municipal" | null
 
+/** Forma de una plataforma recomendada, derivada de los datos reales. */
+type PlatformResult =
+  (typeof recommendedPlatforms)[keyof typeof recommendedPlatforms]["federal"]
+
 export default function OrientadorPage() {
   const [step, setStep] = useState(1)
   const [caseType, setCaseType] = useState<CaseType>(null)
   const [scope, setScope] = useState<Scope>(null)
-  const [result, setResult] = useState(null)
+  const [result, setResult] = useState<PlatformResult | null>(null)
 
   const caseTypeMap = {
     corruption: "corruption",

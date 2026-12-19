@@ -33,36 +33,40 @@ export default function Navbar() {
   // NUEVO: estado para el menú móvil
   const [isMenuOpen, setIsMenuOpen] = useState(false);
 
-  // Detectar sesión (cookies + localStorage)
+  // La cookie de sesión es HttpOnly, así que no se puede leer desde JS:
+  // se consulta al servidor en cada cambio de ruta.
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    let cancelled = false;
 
-    const hasLocal = window.localStorage.getItem("dfa_logged_in") === "1";
-
-    const cookies = typeof document !== "undefined" ? document.cookie : "";
-    const hasCookie = cookies.includes("auth-token=");
-
-    setIsLoggedIn(hasLocal || hasCookie);
-  }, [pathname]);
-
-  const handleLogout = () => {
-    if (typeof window !== "undefined") {
-      window.localStorage.removeItem("dfa_logged_in");
-      window.localStorage.removeItem("dfa_user_email");
+    async function loadSession() {
+      try {
+        const res = await fetch("/api/auth/session", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = (await res.json()) as { authenticated?: boolean };
+        if (!cancelled) setIsLoggedIn(Boolean(data.authenticated));
+      } catch {
+        if (!cancelled) setIsLoggedIn(false);
+      }
     }
 
-    const expire = (name: string) => {
-      document.cookie = `${name}=; path=/; max-age=0`;
-    };
+    void loadSession();
 
-    expire("auth-token");
-    expire("user-email");
-    expire("user-name");
-    expire("user-role");
+    return () => {
+      cancelled = true;
+    };
+  }, [pathname]);
+
+  const handleLogout = async () => {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      // Si el endpoint falla, el proxy igual pedirá credenciales en /admin
+    }
 
     setIsLoggedIn(false);
     setIsMenuOpen(false);
     router.push("/");
+    router.refresh();
   };
 
   const toggleMenu = () => setIsMenuOpen((prev) => !prev);

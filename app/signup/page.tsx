@@ -1,13 +1,11 @@
 'use client';
 
 import { useState } from 'react';
-import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import Navbar from '@/components/navbar';
 import Footer from '@/components/footer';
 
 export default function SignupPage() {
-  const router = useRouter();
   const [formData, setFormData] = useState({
     name: '',
     email: '',
@@ -16,6 +14,7 @@ export default function SignupPage() {
   });
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const { name, value } = e.target;
@@ -32,14 +31,11 @@ export default function SignupPage() {
     }
 
     setLoading(true);
-    // Simulamos el registro
-    setTimeout(() => {
-      document.cookie = `auth-token=new-user; path=/; max-age=${7 * 24 * 60 * 60}`;
-      document.cookie = `user-email=${formData.email}; path=/; max-age=${7 * 24 * 60 * 60}`;
-      document.cookie = `user-name=${formData.name}; path=/; max-age=${7 * 24 * 60 * 60}`;
-      document.cookie = `user-role=citizen; path=/; max-age=${7 * 24 * 60 * 60}`;
-      router.push('/admin');
-    }, 1000);
+    // El alta de cuentas administrativas requiere validación institucional:
+    // no se crea sesión ni se entrega acceso al panel. Antes esta pantalla
+    // escribía cookies falsas en el cliente y entraba directo a /admin.
+    setSubmitted(true);
+    setLoading(false);
   };
 
   return (
@@ -50,6 +46,25 @@ export default function SignupPage() {
           <h1 className="text-3xl font-bold text-center mb-2">Crear Cuenta</h1>
           <p className="text-center text-secondary mb-8">Sistema de Denuncias Ciudadanas</p>
 
+          {submitted ? (
+            <div className="space-y-4">
+              <div className="bg-success/10 border border-success/30 rounded-lg p-4 text-sm">
+                <p className="font-semibold mb-1">Solicitud registrada</p>
+                <p className="text-secondary">
+                  El alta de cuentas administrativas requiere validación
+                  institucional. Te contactaremos en{' '}
+                  <strong className="text-foreground">{formData.email}</strong>{' '}
+                  cuando esté autorizada.
+                </p>
+              </div>
+              <Link
+                href="/login"
+                className="block text-center text-primary font-semibold hover:underline"
+              >
+                Volver al inicio de sesión
+              </Link>
+            </div>
+          ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
               <label htmlFor="name" className="block text-sm font-medium mb-2">
@@ -129,6 +144,7 @@ export default function SignupPage() {
               {loading ? 'Creando cuenta...' : 'Crear Cuenta'}
             </button>
           </form>
+          )}
 
           <p className="text-center text-sm mt-6">
             ¿Ya tienes cuenta?{' '}

@@ -11,7 +11,7 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
 
@@ -23,14 +23,30 @@ export default function LoginPage() {
     setLoading(true);
 
     try {
-      if (typeof window !== 'undefined') {
-        window.localStorage.setItem('dfa_logged_in', '1');
-        window.localStorage.setItem('dfa_user_email', email.trim());
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.trim(), password }),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+
+      if (!res.ok) {
+        setError(data.error ?? 'Correo o contraseña incorrectos.');
+        return;
       }
-      router.push('/admin');
-    } catch (err) {
-      console.error(err);
-      setError('Ocurrió un error al iniciar sesión. Intenta de nuevo.');
+
+      // Solo rutas internas: evita redirecciones abiertas vía ?next=
+      const nextParam = new URLSearchParams(window.location.search).get('next');
+      const target =
+        nextParam && nextParam.startsWith('/') && !nextParam.startsWith('//')
+          ? nextParam
+          : '/admin';
+
+      router.replace(target);
+      router.refresh();
+    } catch {
+      setError('No pudimos conectar con el servidor. Intenta de nuevo.');
     } finally {
       setLoading(false);
     }

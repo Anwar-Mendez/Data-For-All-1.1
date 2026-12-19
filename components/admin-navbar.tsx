@@ -13,25 +13,15 @@ export default function AdminNavbar() {
     router.push("/");
   };
 
-  const handleLogout = () => {
-    // 1) Limpiar localStorage (login tipo /login)
-    if (typeof window !== "undefined") {
-      window.localStorage.removeItem("dfa_logged_in");
-      window.localStorage.removeItem("dfa_user_email");
+  const handleLogout = async () => {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      // La cookie es HttpOnly: si el endpoint falla, el proxy seguirá pidiendo login
     }
 
-    // 2) Limpiar cookies (signup tipo /signup)
-    const expire = (name: string) => {
-      document.cookie = `${name}=; path=/; max-age=0`;
-    };
-
-    expire("auth-token");
-    expire("user-email");
-    expire("user-name");
-    expire("user-role");
-
-    // 3) Mandar a la página principal
     router.push("/");
+    router.refresh();
   };
 
   return (

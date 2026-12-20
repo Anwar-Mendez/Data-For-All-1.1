@@ -51,6 +51,8 @@ type ApiResolucion = {
 type ApiResponse = {
   // Estructura de la API real
   source?: 'api' | 'mock';
+  isMock?: boolean;
+  upstream?: { ok?: boolean; code?: string; httpStatus?: number | null };
   nombreEquipo?: string;
   datosTablas?: {
     h25_denuncias_bas?: ApiDenunciaBasica[];
@@ -77,6 +79,7 @@ export default function TrackingSection() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [dataSource, setDataSource] = useState<'api' | 'mock' | null>(null);
+  const [upstreamCode, setUpstreamCode] = useState<string | null>(null);
 
   // Guarda últimos folios consultados en este navegador
   const saveFolioLocally = (folioNumber: number) => {
@@ -108,6 +111,7 @@ export default function TrackingSection() {
     setError(null);
     setPetition(null);
     setDataSource(null);
+    setUpstreamCode(null);
 
     if (!folioClean) {
       setError('Ingresa un folio para poder buscar tu denuncia.');
@@ -134,8 +138,10 @@ export default function TrackingSection() {
 
       const raw: ApiResponse = await res.json();
 
-      const source = raw.source === 'api' ? 'api' : 'mock';
+      // El endpoint marca explícitamente cuándo sirve datos de ejemplo y por qué.
+      const source = raw.isMock === true || raw.source !== 'api' ? 'mock' : 'api';
       setDataSource(source);
+      setUpstreamCode(raw.upstream?.code ?? null);
 
       // 👉 AQUÍ estaba el problema:
       // cuando viene de la API real, las tablas están en raw.datosTablas
@@ -307,14 +313,27 @@ export default function TrackingSection() {
           </form>
 
           {dataSource && (
-            <p className="mt-3 text-xs text-[#6B7280]">
-             
-              <span className="font-semibold">
-                {dataSource === 'api'
-                  ? ''
-                  : ''}
-              </span>
-              .
+            <p
+              role="status"
+              className={
+                dataSource === 'api'
+                  ? 'mt-3 text-xs text-[#6B7280]'
+                  : 'mt-3 text-xs bg-amber-50 border border-amber-200 text-amber-900 px-3 py-2 rounded'
+              }
+            >
+              {dataSource === 'api' ? (
+                <>
+                  Resultado obtenido del sistema institucional
+                  {upstreamCode ? ` (${upstreamCode})` : ''}.
+                </>
+              ) : (
+                <>
+                  <strong>Aviso:</strong> la consulta al sistema institucional no
+                  está disponible{upstreamCode ? ` (${upstreamCode})` : ''}, así que
+                  este resultado muestra <strong>datos de ejemplo</strong>. No
+                  corresponde a una denuncia real.
+                </>
+              )}
             </p>
           )}
 

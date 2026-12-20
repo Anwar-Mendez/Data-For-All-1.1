@@ -41,7 +41,8 @@ Todas viven en `.env.local`, que está **ignorado por git**. Nunca subas ese arc
 | `DFA_ADMIN_EMAIL` | sí | Único correo con acceso a `/admin` |
 | `DFA_ADMIN_PASSWORD` | sí | Contraseña de ese correo |
 | `TRUST_PROXY_HEADERS` | en producción | `1` solo si hay un ingress de confianza que reescribe `x-forwarded-for` (Vercel lo hace). Actívalo para que el limitador de login agrupe por cliente; sin él usa una cubeta compartida |
-| `DFA_DATA_DIR` | no | Carpeta donde se guardan las solicitudes de acceso (por defecto `.data/`) |
+| `DFA_DATA_DIR` | en serverless | Carpeta persistente donde se guardan las solicitudes de acceso (por defecto `.data/`). Sin ella, en Vercel el endpoint devuelve 503 en vez de aceptar datos que se perderían |
+| `DFA_API_ENDPOINT` | no | Sobreescribe el endpoint de NucleoDigital. **Debe ser `https://`**: la petición lleva token y contraseña. Un `http://` solo se acepta en desarrollo contra `localhost` |
 
 Genera el secreto de firma con:
 
@@ -72,18 +73,39 @@ El panel `/admin` está protegido en el borde por `proxy.ts`:
    `TRUST_PROXY_HEADERS=1` (ingress de confianza); si no, se usa una cubeta
    compartida.
 2. Si es correcto emite `dfa_session`: cookie **HttpOnly**, `SameSite=Lax`,
-   `Secure` en producción y firmada con HMAC-SHA256 (`AUTH_SECRET`).
-3. `proxy.ts` verifica firma, expiración y que la sesión siga correspondiendo a
-   la cuenta configurada en `DFA_ADMIN_EMAIL`. Cambiar ese correo invalida las
-   sesiones anteriores aunque conserven firma y plazo.
+   `Secure` en producción.
+3. La firma no usa `AUTH_SECRET` en crudo: el material de firma se deriva de
+   `AUTH_SECRET` **+ `DFA_ADMIN_EMAIL` + `DFA_ADMIN_PASSWORD`** vigentes. Cambiar
+   cualquiera de los tres invalida todas las sesiones anteriores, aunque
+   conserven firma y plazo. Esto evita que restaurar el correo de un
+   administrador anterior devuelva el acceso a quien ya tenía una cookie: con el
+   password nuevo, esa cookie deja de validar.
+   En Vercel las variables se inyectan en el build, así que tras cambiarlas hay
+   que **redesplegar** para que la nueva derivación aplique.
 4. `POST /api/auth/logout` borra la cookie, solo con intención de mismo origen
    (`Origin`/`Host` o `Sec-Fetch-Site`). No existe un GET que cierre sesión.
 
 El alta de cuentas (`/signup`) **no** crea sesión: envía una solicitud a
-`POST /api/solicitudes-acceso`, que la persiste en `.data/solicitudes-acceso.jsonl`
-(ignorado por git) y devuelve un folio. La interfaz solo confirma cuando el
-servidor confirma el guardado. Al no haber base de datos, en producción hace
-falta conectar un canal real (base de datos o correo institucional).
+`POST /api/solicitudes-acceso`, que la persiste y devuelve un folio. La interfaz
+solo confirma cuando el servidor confirma el guardado.
+
+Cómo se guarda esa solicitud:
+
+- Archivo JSONL en `DFA_DATA_DIR` (por defecto `.data/`, ignorado por git),
+  con carpeta `0700` y archivo `0600` porque contiene datos personales.
+- Escritura con descriptor en modo append, un solo `write` por registro y
+  `fsync` antes de responder. Las escrituras se serializan en una cola dentro de
+  la instancia, así que dos peticiones no intercalan líneas. Si una caída deja
+  una línea a medias, se cierra con un salto de línea: **nunca se trunca**.
+- Al llegar a 5 MB el archivo se **archiva** con la fecha en el nombre y se
+  empieza otro; no se rechazan solicitudes ni se borra nada.
+- En Vercel (filesystem efímero) **se rechaza con 503** salvo que configures un
+  `DFA_DATA_DIR` persistente: aceptar la solicitud prometería un folio que se
+  perdería al reciclar la instancia. En cualquier despliegue, para durabilidad
+  real hace falta un almacén externo (base de datos o correo institucional):
+  este archivo vive en un solo host y no sobrevive a un rollback del proyecto.
+- Con varias instancias, cada una tiene su propio archivo: no hay coordinación
+  entre réplicas.
 
 ## Estructura
 

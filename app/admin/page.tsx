@@ -80,6 +80,8 @@ type H25Resolucion = {
 }
 
 type ApiResponse = {
+  isMock?: boolean
+  upstream?: { ok?: boolean; code?: string; httpStatus?: number | null }
   h25_sp?: H25ServidorPublico[]
   h25_denunc_anon?: H25Denunciante[]
   h25_denuncias_bas?: H25DenunciaBasica[]
@@ -161,6 +163,8 @@ export default function AdminPage() {
   const [apiData, setApiData] = useState<ApiResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [upstreamCode, setUpstreamCode] = useState<string | null>(null)
+  const [isMock, setIsMock] = useState(false)
   // Folios guardados en localStorage (desde TrackingSection).
   // Se leen como almacén externo para no hacer setState dentro de un efecto.
   const recentFoliosRaw = useSyncExternalStore(
@@ -181,6 +185,10 @@ export default function AdminPage() {
         const data = await obtenerDatosDesdeApi()
         setApiData(data)
         setError(null)
+        // Se marca el origen: si el gateway responde con ejemplos, el panel no
+        // debe presentarlos como cifras institucionales.
+        setIsMock(data.isMock === true)
+        setUpstreamCode(data.upstream?.code ?? null)
       } catch (err) {
         console.error(err)
         setError("No se pudieron cargar los datos de la API. Se mostrará información limitada.")
@@ -310,6 +318,17 @@ export default function AdminPage() {
 
               {loading && <p className="text-sm text-secondary">Cargando datos de la API...</p>}
               {error && !loading && <p className="text-sm text-red-600">{error}</p>}
+
+              {isMock && !loading && (
+                <div
+                  role="status"
+                  className="bg-amber-50 border border-amber-200 text-amber-900 px-4 py-3 rounded text-sm"
+                >
+                  <strong>Aviso: datos de ejemplo.</strong> El sistema institucional
+                  no respondió{upstreamCode ? ` (${upstreamCode})` : ""}; las cifras y
+                  expedientes de este panel son simulados.
+                </div>
+              )}
 
               {!loading && (
                 <>

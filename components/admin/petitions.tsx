@@ -26,6 +26,8 @@ type H25FaltaClasif = {
 };
 
 type ApiResponse = {
+  isMock?: boolean;
+  upstream?: { ok?: boolean; code?: string; httpStatus?: number | null };
   h25_denuncias_bas?: H25DenunciaBasica[];
   h25_falta_clasif?: H25FaltaClasif[];
 };
@@ -68,6 +70,8 @@ export default function Petitions() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filtroEstado, setFiltroEstado] = useState<string>("todas");
+  const [upstreamCode, setUpstreamCode] = useState<string | null>(null);
+  const [isMock, setIsMock] = useState(false);
 
   useEffect(() => {
     const cargar = async () => {
@@ -75,6 +79,11 @@ export default function Petitions() {
         setLoading(true);
         setError(null);
         const data = await obtenerDenuncias();
+
+        // Se muestra el origen real: con el gateway en fallback, estas filas son
+        // ejemplos y no deben leerse como registros institucionales.
+        setIsMock(data.isMock === true);
+        setUpstreamCode(data.upstream?.code ?? null);
 
         const bas = data.h25_denuncias_bas ?? [];
         const faltas = data.h25_falta_clasif ?? [];
@@ -122,6 +131,17 @@ export default function Petitions() {
 
   return (
     <section className="space-y-6">
+      {isMock && (
+        <div
+          role="status"
+          className="bg-amber-50 border border-amber-200 text-amber-900 px-4 py-3 rounded text-sm"
+        >
+          <strong>Aviso: datos de ejemplo.</strong> El sistema institucional no
+          respondió{upstreamCode ? ` (${upstreamCode})` : ""}; esta tabla muestra
+          información simulada, no expedientes reales.
+        </div>
+      )}
+
       {/* Encabezado */}
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>

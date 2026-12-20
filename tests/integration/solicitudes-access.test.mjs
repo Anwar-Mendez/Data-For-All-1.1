@@ -456,4 +456,34 @@ describe("integración HTTP de solicitudes y gateway", { concurrency: 1 }, () =>
     assert.equal(body.nestedEnvelope.tables.h25_res_sanc, undefined);
     assert.equal(response.headers.get("x-data-warning")?.includes("PARTIAL_TABLES"), true);
   });
+
+  it("gateway conserva oficiales sin id_sp sin mezclar root y nested", async () => {
+    const oficial = (organismo) => ({
+      denuncia_id: 42,
+      organismo_alcaldia: organismo,
+      cargo_grado_servidor: "Servidor",
+      tipo_de_falta: "Etica",
+      unidad_investigadora: "Unidad",
+    });
+    const denuncia = { folio_id: 42, fecha_emision: "2025-01-01", estado_denuncia: "En curso" };
+    gatewayPayload = {
+      h25_denuncias_bas: [denuncia],
+      h25_sp: [oficial("Root")],
+      datosTablas: {
+        h25_denuncias_bas: [denuncia],
+        h25_datos_sp: [oficial("Nested")],
+      },
+    };
+
+    const response = await fetch(`${baseUrl}/api/denuncias`, { cache: "no-store" });
+    const body = await response.json();
+    assert.equal(body.h25_sp[0].organismo_alcaldia, "Root");
+    assert.equal(body.h25_sp[0].id_sp, undefined);
+    assert.equal(body.h25_datos_sp[0].organismo_alcaldia, "Nested");
+    assert.equal(body.h25_datos_sp[0].id_sp, undefined);
+    assert.ok(body.nestedEnvelope);
+    assert.equal(body.nestedEnvelope.tables.h25_datos_sp[0].organismo_alcaldia, "Nested");
+    assert.equal(body.nestedEnvelope.tables.h25_datos_sp[0].id_sp, undefined);
+    assert.equal(body.nestedEnvelope.tables.h25_sp, undefined);
+  });
 });

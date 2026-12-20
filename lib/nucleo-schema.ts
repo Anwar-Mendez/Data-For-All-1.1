@@ -23,7 +23,12 @@ import type { TableSource } from "@/lib/nucleo-provenance";
 
 const servidorPublicoSchema = z
   .object({
-    id_sp: z.number(),
+    // Las vistas unen por denuncia_id y no leen id_sp. Ausente o null no debe
+    // borrar el organismo; un tipo presente incorrecto sigue invalidando la fila.
+    id_sp: z
+      .number()
+      .nullish()
+      .transform((value) => value ?? undefined),
     denuncia_id: z.number(),
     organismo_alcaldia: z.string(),
     cargo_grado_servidor: z.string(),

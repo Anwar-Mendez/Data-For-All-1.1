@@ -163,7 +163,7 @@ aprovechables:
 - Valida **por fila**, no por payload completo. Una fila inválida se omite sin
   borrar las demás filas aprovechables; el total se informa en
   `upstream.invalidRows`, con el aviso `PARTIAL_ROWS`. Los campos que las vistas
-  declaran opcionales (justificación, área, plazo y medida) pueden estar ausentes
+  declaran opcionales (justificación, área, plazo, medida e id_sp) pueden estar ausentes
   o ser `null`, pero se valida su tipo si están presentes.
 - Si una tabla conocida viene malformada y ningún candidato aporta un array
   válido (vacío o con al menos una fila válida), la tabla se omite y se informa
@@ -194,9 +194,10 @@ aprovechables:
   origen que la denuncia, `sameEnvelopeTables` lo conserva sin cambiar la
   precedencia root; ese flujo nunca combina ambos snapshots. Un folio coincidente
   no demuestra que sean el mismo caso.
-- El endpoint se valida antes de enviar credenciales: se exige `https://` y no
-  se siguen redirecciones (`redirect: "error"`), porque un 307/308 reenviaría el
-  cuerpo con correo y contraseña.
+- El endpoint se valida antes de enviar credenciales: se exige `https://`, salvo
+  HTTP loopback fuera de producción para stubs locales, y no se siguen
+  redirecciones (`redirect: "error"`), porque un 307/308 reenviaría el cuerpo con
+  correo y contraseña.
 
 ## Seguridad
 

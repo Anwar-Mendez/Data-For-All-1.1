@@ -307,3 +307,60 @@ test("selectViewTable bloquea alternativas root en una vista nested", async () =
   };
   assert.equal(selectViewTable(fallback, "h25_res_sanc", undefined, "Root"), "Root");
 });
+
+test("conserva el organismo sin id_sp en ambos alias y valida el tipo presente", () => {
+  const oficial = (id_sp) => ({
+    ...(id_sp === undefined ? {} : { id_sp }),
+    denuncia_id: 42,
+    organismo_alcaldia: "Alcaldía",
+    cargo_grado_servidor: "Servidor",
+    tipo_de_falta: "Etica",
+    unidad_investigadora: "Unidad",
+  });
+  const result = parseNucleoTablas({
+    h25_denuncias_bas: [bas(42)],
+    h25_sp: [oficial(undefined), oficial(null), oficial("invalid")],
+    h25_datos_sp: [oficial(undefined)],
+  });
+
+  assert.ok(result);
+  assert.equal(result.tablas.h25_sp?.length, 2);
+  assert.equal(result.tablas.h25_datos_sp?.length, 1);
+  assert.equal(result.tablas.h25_sp[0].organismo_alcaldia, "Alcaldía");
+  assert.equal(result.tablas.h25_sp[0].id_sp, undefined);
+  assert.equal(result.tablas.h25_sp[1].id_sp, undefined);
+  assert.equal(result.tablas.h25_datos_sp[0].id_sp, undefined);
+  assert.equal(result.filasInvalidas.h25_sp, 1);
+  assert.equal(result.filasInvalidas.h25_datos_sp, undefined);
+  assert.equal(result.tablasInvalidas.includes("h25_sp"), false);
+  assert.equal(result.tablasInvalidas.includes("h25_datos_sp"), false);
+});
+
+test("denuncia_id y organismo siguen siendo obligatorios en ambos alias", () => {
+  const base = {
+    denuncia_id: 42,
+    organismo_alcaldia: "Alcaldía",
+    cargo_grado_servidor: "Servidor",
+    tipo_de_falta: "Etica",
+    unidad_investigadora: "Unidad",
+  };
+  const sinOrganismo = { ...base };
+  delete sinOrganismo.organismo_alcaldia;
+  const filas = [base, { ...base, denuncia_id: "42" }, sinOrganismo];
+
+  const result = parseNucleoTablas({
+    h25_denuncias_bas: [bas(42)],
+    h25_sp: filas,
+    h25_datos_sp: filas.map((fila) => ({ ...fila })),
+  });
+
+  assert.ok(result);
+  assert.equal(result.tablas.h25_sp?.length, 1);
+  assert.equal(result.tablas.h25_datos_sp?.length, 1);
+  assert.equal(result.tablas.h25_sp[0].organismo_alcaldia, "Alcaldía");
+  assert.equal(result.tablas.h25_datos_sp[0].organismo_alcaldia, "Alcaldía");
+  assert.equal(result.filasInvalidas.h25_sp, 2);
+  assert.equal(result.filasInvalidas.h25_datos_sp, 2);
+  assert.equal(result.tablasInvalidas.includes("h25_sp"), false);
+  assert.equal(result.tablasInvalidas.includes("h25_datos_sp"), false);
+});

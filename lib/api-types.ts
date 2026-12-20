@@ -1,7 +1,7 @@
 // Tipos para los datos de la API de denuncias
 
 export interface ServidorPublicoImplicado {
-  id_sp: number
+  id_sp?: number
   denuncia_id: number
   organismo_alcaldia: string
   cargo_grado_servidor: string

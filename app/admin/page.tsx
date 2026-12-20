@@ -42,7 +42,7 @@ function parseRecentFolios(raw: string): number[] {
 }
 
 type H25ServidorPublico = {
-  id_sp: number
+  id_sp?: number
   denuncia_id: number
   organismo_alcaldia: string
   cargo_grado_servidor: string

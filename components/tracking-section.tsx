@@ -18,7 +18,7 @@ type ApiDenunciaBasica = {
 };
 
 type ApiServidorPublico = {
-  id_sp: number;
+  id_sp?: number;
   denuncia_id: number;
   organismo_alcaldia: string;
   cargo_grado_servidor: string;

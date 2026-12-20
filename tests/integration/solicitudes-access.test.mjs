@@ -152,19 +152,28 @@ describe("integración HTTP de solicitudes y gateway", { concurrency: 1 }, () =>
     assert.equal(lines().length - before, 1);
   });
 
-  it("recupera el folio aunque el registro original ya esté archivado", async () => {
+  it("recupera el folio de un archivado cerrado sin escribir otro registro", async () => {
     await reset();
-    const ip = nextIp();
     const key = crypto.randomUUID();
-    const payload = { name: "Archived", email: "archived@example.com" };
-    const first = await post(payload, key, ip);
-    fs.renameSync(active(), path.join(dataDir, "solicitudes-acceso-manual.jsonl"));
-    const before = lines().length;
-    const second = await post(payload, key, ip);
-    assert.equal(first.status, 201);
-    assert.equal(second.status, 201);
-    assert.equal(second.body.requestId, first.body.requestId);
-    assert.equal(lines().length - before, 0);
+    const payload = {
+      name: "Archived",
+      email: "archived@example.com",
+      message: "already stored",
+    };
+    const archived = path.join(dataDir, "solicitudes-acceso-manual.jsonl");
+    fs.writeFileSync(archived, `${JSON.stringify({
+      requestId: "SOL-ARCHIVED",
+      receivedAt: "2025-01-01T00:00:00.000Z",
+      ...payload,
+      status: "pendiente",
+      idempotencyKey: key,
+    })}\n`, { mode: 0o600 });
+
+    const result = await post(payload, key);
+    assert.equal(result.status, 201);
+    assert.equal(result.body.requestId, "SOL-ARCHIVED");
+    assert.equal(lines().length, 1);
+    assert.equal(fs.existsSync(active()), false);
   });
 
   it("clientes sin clave conservan envíos independientes", async () => {
@@ -219,6 +228,7 @@ describe("integración HTTP de solicitudes y gateway", { concurrency: 1 }, () =>
     assert.equal(beyond.status, 503);
     assert.equal(total(), MAX_TOTAL);
 
+    // Fixtures entre respuestas, sin escrituras en curso; no son limpieza online.
     fs.unlinkSync(exactArchive);
     fs.appendFileSync(active(), "X");
     const repairArchive = makeArchive(
@@ -484,6 +494,40 @@ describe("integración HTTP de solicitudes y gateway", { concurrency: 1 }, () =>
     assert.ok(body.nestedEnvelope);
     assert.equal(body.nestedEnvelope.tables.h25_datos_sp[0].organismo_alcaldia, "Nested");
     assert.equal(body.nestedEnvelope.tables.h25_datos_sp[0].id_sp, undefined);
+    assert.equal(body.nestedEnvelope.tables.h25_sp, undefined);
+  });
+
+  it("gateway conserva oficiales sin unidad investigadora sin mezclar root y nested", async () => {
+    const oficial = (organismo) => ({
+      id_sp: 7,
+      denuncia_id: 42,
+      organismo_alcaldia: organismo,
+      cargo_grado_servidor: "Servidor",
+      tipo_de_falta: "Etica",
+    });
+    const denuncia = { folio_id: 42, fecha_emision: "2025-01-01", estado_denuncia: "En curso" };
+    gatewayPayload = {
+      h25_denuncias_bas: [denuncia],
+      h25_sp: [oficial("Root")],
+      datosTablas: {
+        h25_denuncias_bas: [denuncia],
+        h25_datos_sp: [oficial("Nested")],
+      },
+    };
+
+    const response = await fetch(`${baseUrl}/api/denuncias`, { cache: "no-store" });
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(body.h25_sp?.[0]?.organismo_alcaldia, "Root");
+    assert.equal(body.h25_sp?.[0]?.unidad_investigadora, undefined);
+    assert.equal(body.h25_datos_sp?.[0]?.organismo_alcaldia, "Nested");
+    assert.equal(body.h25_datos_sp?.[0]?.unidad_investigadora, undefined);
+    assert.ok(body.nestedEnvelope);
+    assert.equal(
+      body.nestedEnvelope.tables.h25_datos_sp?.[0]?.organismo_alcaldia,
+      "Nested",
+    );
+    assert.equal(body.nestedEnvelope.tables.h25_datos_sp?.[0]?.unidad_investigadora, undefined);
     assert.equal(body.nestedEnvelope.tables.h25_sp, undefined);
   });
 });

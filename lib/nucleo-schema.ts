@@ -33,7 +33,12 @@ const servidorPublicoSchema = z
     organismo_alcaldia: z.string(),
     cargo_grado_servidor: z.string(),
     tipo_de_falta: z.string(),
-    unidad_investigadora: z.string(),
+    // Admin no la lee y Tracking ya muestra "No disponible". Ausente o null
+    // conserva los demás datos; un tipo presente incorrecto invalida la fila.
+    unidad_investigadora: z
+      .string()
+      .nullish()
+      .transform((value) => value ?? undefined),
   });
 
 const denunciaBasicaSchema = z

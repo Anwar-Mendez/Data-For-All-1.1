@@ -336,7 +336,7 @@ test("conserva el organismo sin id_sp en ambos alias y valida el tipo presente",
   assert.equal(result.tablasInvalidas.includes("h25_datos_sp"), false);
 });
 
-test("denuncia_id y organismo siguen siendo obligatorios en ambos alias", () => {
+test("denuncia_id y campos consumidos siguen siendo obligatorios en ambos alias", () => {
   const base = {
     denuncia_id: 42,
     organismo_alcaldia: "Alcaldía",
@@ -346,7 +346,15 @@ test("denuncia_id y organismo siguen siendo obligatorios en ambos alias", () => 
   };
   const sinOrganismo = { ...base };
   delete sinOrganismo.organismo_alcaldia;
-  const filas = [base, { ...base, denuncia_id: "42" }, sinOrganismo];
+  const sinCargo = { ...base };
+  delete sinCargo.cargo_grado_servidor;
+  const filas = [
+    base,
+    { ...base, denuncia_id: "42" },
+    sinOrganismo,
+    sinCargo,
+    { ...base, tipo_de_falta: null },
+  ];
 
   const result = parseNucleoTablas({
     h25_denuncias_bas: [bas(42)],
@@ -359,8 +367,38 @@ test("denuncia_id y organismo siguen siendo obligatorios en ambos alias", () => 
   assert.equal(result.tablas.h25_datos_sp?.length, 1);
   assert.equal(result.tablas.h25_sp[0].organismo_alcaldia, "Alcaldía");
   assert.equal(result.tablas.h25_datos_sp[0].organismo_alcaldia, "Alcaldía");
-  assert.equal(result.filasInvalidas.h25_sp, 2);
-  assert.equal(result.filasInvalidas.h25_datos_sp, 2);
+  assert.equal(result.filasInvalidas.h25_sp, 4);
+  assert.equal(result.filasInvalidas.h25_datos_sp, 4);
+  assert.equal(result.tablasInvalidas.includes("h25_sp"), false);
+  assert.equal(result.tablasInvalidas.includes("h25_datos_sp"), false);
+});
+
+test("conserva el organismo sin unidad investigadora en ambos alias y valida su tipo", () => {
+  const oficial = (unidad_investigadora) => ({
+    id_sp: 7,
+    denuncia_id: 42,
+    organismo_alcaldia: "Alcaldía",
+    cargo_grado_servidor: "Servidor",
+    tipo_de_falta: "Etica",
+    ...(unidad_investigadora === undefined ? {} : { unidad_investigadora }),
+  });
+  const result = parseNucleoTablas({
+    h25_denuncias_bas: [bas(42)],
+    h25_sp: [oficial(undefined), oficial(null), oficial(123)],
+    h25_datos_sp: [oficial(undefined)],
+  });
+
+  assert.ok(result);
+  assert.equal(result.tablas.h25_sp?.length, 2);
+  assert.equal(result.tablas.h25_datos_sp?.length, 1);
+  assert.equal(result.tablas.h25_sp[0].organismo_alcaldia, "Alcaldía");
+  assert.equal(result.tablas.h25_sp[0].cargo_grado_servidor, "Servidor");
+  assert.equal(result.tablas.h25_sp[0].tipo_de_falta, "Etica");
+  assert.equal(result.tablas.h25_sp[0].unidad_investigadora, undefined);
+  assert.equal(result.tablas.h25_sp[1].unidad_investigadora, undefined);
+  assert.equal(result.tablas.h25_datos_sp[0].unidad_investigadora, undefined);
+  assert.equal(result.filasInvalidas.h25_sp, 1);
+  assert.equal(result.filasInvalidas.h25_datos_sp, undefined);
   assert.equal(result.tablasInvalidas.includes("h25_sp"), false);
   assert.equal(result.tablasInvalidas.includes("h25_datos_sp"), false);
 });

@@ -106,7 +106,14 @@ Cómo se guarda esa solicitud:
   **cuota agregada de 50 MB** para todo el directorio (activo + archivados). Antes
   de escribir se suma el total actual, los bytes del registro pendiente y el salto
   de línea de reparación cuando corresponda: un ajuste exacto se acepta y cualquier
-  exceso responde 503 hasta que alguien mueva o expurge archivos.
+  exceso responde 503 hasta que se libere espacio. En caliente, la limpieza se
+  limita a **archivados cerrados generados por la rotación automática**: nunca se
+  debe mover, renombrar ni borrar `solicitudes-acceso.jsonl`. Antes de tocar el
+  activo hay que drenar **todas** las instancias —normalmente deteniéndolas— y
+  verificar que no queden escrituras en curso ni descriptores abiertos; de lo
+  contrario se puede confirmar un folio cuyo registro quedó en un archivo ya
+  desvinculado. La cola del proceso no impide un `unlink` externo: este drenaje
+  es un procedimiento obligatorio, no una garantía que el runtime pueda imponer.
 - Cada registro se codifica una vez como buffer; el registro y el salto de
   reparación comprueban que `write` devolvió todos los bytes antes de confirmar
   el folio. Una escritura corta ya no se reconoce como éxito.
@@ -163,8 +170,9 @@ aprovechables:
 - Valida **por fila**, no por payload completo. Una fila inválida se omite sin
   borrar las demás filas aprovechables; el total se informa en
   `upstream.invalidRows`, con el aviso `PARTIAL_ROWS`. Los campos que las vistas
-  declaran opcionales (justificación, área, plazo, medida e id_sp) pueden estar ausentes
-  o ser `null`, pero se valida su tipo si están presentes.
+  declaran opcionales (justificación, área, plazo, medida, id_sp y
+  unidad_investigadora) pueden estar ausentes o ser `null`, pero se valida su
+  tipo si están presentes.
 - Si una tabla conocida viene malformada y ningún candidato aporta un array
   válido (vacío o con al menos una fila válida), la tabla se omite y se informa
   en `upstream.invalidTables`; las demás se entregan. La respuesta lleva

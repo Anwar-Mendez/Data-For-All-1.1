@@ -100,6 +100,8 @@ function almacenamientoEfimero(): boolean {
  * Cola de escritura en proceso: evita que dos peticiones concurrentes
  * intercalen líneas o que la comprobación de tamaño y el append se pisen.
  * (Entre instancias distintas hace falta un almacén externo; ver README.)
+ * Tampoco evita un `unlink`/`rename` externo del activo: antes de tocarlo hace
+ * falta el drenaje verificado documentado; `fsync` no restaura una entrada borrada.
  */
 let cola: Promise<unknown> = Promise.resolve();
 
@@ -440,7 +442,7 @@ export async function POST(request: Request) {
 
     if (error instanceof CuotaAlcanzadaError) {
       console.error(
-        "[solicitudes-acceso] Cuota total del almacén alcanzada; se requiere archivar o mover registros fuera del volumen.",
+        "[solicitudes-acceso] Cuota total alcanzada; mueva solo archivados cerrados. Antes de tocar el activo, drene todas las instancias y verifique que no haya escrituras ni descriptores abiertos.",
       );
       return NextResponse.json(
         {

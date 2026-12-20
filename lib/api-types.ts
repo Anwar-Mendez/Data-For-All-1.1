@@ -1,4 +1,6 @@
-// Tipos para los datos de la API de denuncias
+// Tipos de las fixtures y de DenunciaCompleta para las vistas de detalle.
+// El contrato validado del gateway vive en lib/nucleo-schema.ts: no mezclar
+// ambos contratos al cablear una respuesta externa a estas vistas.
 
 export interface ServidorPublicoImplicado {
   id_sp?: number

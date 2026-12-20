@@ -19,14 +19,53 @@ import { parseNucleoTablas } from "@/lib/nucleo-schema";
 const DEFAULT_NUCLEO_ENDPOINT = "https://comedatos.qroo.gob.mx/api/NucleoDigital";
 const UPSTREAM_TIMEOUT_MS = 8_000;
 
+/** Hosts para los que se tolera HTTP en desarrollo (stubs locales). */
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+type EndpointResolution =
+  | { ok: true; url: string }
+  | { ok: false; reason: string };
+
 /**
- * El override solo cuenta si tiene contenido. `.env.example` documenta
- * `DFA_API_ENDPOINT=` (vacío = endpoint del convenio) y `??` conservaría la
- * cadena vacía, con lo que `fetch("")` fallaría siempre.
+ * Resuelve y valida el endpoint ANTES de enviarle nada.
+ *
+ * El override solo cuenta si tiene contenido (`.env.example` documenta
+ * `DFA_API_ENDPOINT=`: vacío = endpoint del convenio; con `??` la cadena vacía
+ * sobreviviría y `fetch("")` fallaría siempre).
+ *
+ * La petición lleva el token y la contraseña del convenio, así que se exige
+ * HTTPS. HTTP solo se acepta en desarrollo y contra loopback, para poder usar
+ * un stub local.
  */
-function resolveEndpoint(): string {
-  const override = process.env.DFA_API_ENDPOINT?.trim();
-  return override || DEFAULT_NUCLEO_ENDPOINT;
+function resolveEndpoint(): EndpointResolution {
+  const raw = process.env.DFA_API_ENDPOINT?.trim() || DEFAULT_NUCLEO_ENDPOINT;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return { ok: false, reason: "la URL no es válida" };
+  }
+
+  if (parsed.protocol === "https:") {
+    return { ok: true, url: parsed.toString() };
+  }
+
+  const isDevelopment = process.env.NODE_ENV !== "production";
+  if (
+    parsed.protocol === "http:" &&
+    isDevelopment &&
+    LOOPBACK_HOSTS.has(parsed.hostname)
+  ) {
+    return { ok: true, url: parsed.toString() };
+  }
+
+  return {
+    ok: false,
+    reason: isDevelopment
+      ? "HTTP solo se permite contra localhost en desarrollo"
+      : "se exige HTTPS",
+  };
 }
 
 export const runtime = "nodejs";
@@ -34,6 +73,7 @@ export const dynamic = "force-dynamic";
 
 type FailureCode =
   | "MISSING_CREDENTIALS"
+  | "INVALID_ENDPOINT"
   | "TIMEOUT"
   | "NETWORK_ERROR"
   | "BODY_READ_ERROR"
@@ -75,12 +115,20 @@ export async function GET() {
     return mockResponse("MISSING_CREDENTIALS", null);
   }
 
+  const endpoint = resolveEndpoint();
+  if (!endpoint.ok) {
+    console.error(
+      `[api/denuncias] DFA_API_ENDPOINT rechazado: ${endpoint.reason}. No se enviaron credenciales.`,
+    );
+    return mockResponse("INVALID_ENDPOINT", null);
+  }
+
   let response: Response;
   let rawBody: string;
   let headersReceived = false;
 
   try {
-    response = await fetch(resolveEndpoint(), {
+    response = await fetch(endpoint.url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

@@ -93,12 +93,27 @@ function esObjeto(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** Número total de filas conocidas: mide qué conjunto de tablas es más rico. */
+function puntuarTablas(tablas: NucleoTablas): number {
+  let filas = 0;
+  for (const tabla of TABLAS_CONOCIDAS) {
+    const valor = (tablas as Record<string, unknown>)[tabla];
+    if (Array.isArray(valor)) filas += valor.length;
+  }
+  return filas;
+}
+
 /**
  * Devuelve las tablas validadas o `null` si el payload no sirve.
  *
  * Se exige que el candidato contenga al menos una tabla conocida: sin eso, un
  * objeto como `{ "datosTablas": {} }` pasaría por válido por tener todas las
  * propiedades opcionales.
+ *
+ * Cuando la respuesta trae tablas tanto en la raíz como en `datosTablas` se
+ * elige el conjunto con más filas, no el primero que valide: una raíz válida
+ * pero vacía no debe tapar los registros reales del sobre anidado (era el
+ * orden que usaban el seguimiento y el panel). En empate gana la raíz.
  */
 export function parseNucleoTablas(payload: unknown): NucleoTablas | null {
   if (!esObjeto(payload)) return null;
@@ -106,13 +121,20 @@ export function parseNucleoTablas(payload: unknown): NucleoTablas | null {
   const candidatos: Record<string, unknown>[] = [payload];
   if (esObjeto(payload.datosTablas)) candidatos.push(payload.datosTablas);
 
+  let mejor: { tablas: NucleoTablas; filas: number } | null = null;
+
   for (const candidato of candidatos) {
     const tieneTablaConocida = TABLAS_CONOCIDAS.some((tabla) => tabla in candidato);
     if (!tieneTablaConocida) continue;
 
     const parsed = nucleoTablasSchema.safeParse(candidato);
-    if (parsed.success) return parsed.data;
+    if (!parsed.success) continue;
+
+    const filas = puntuarTablas(parsed.data);
+    if (mejor === null || filas > mejor.filas) {
+      mejor = { tablas: parsed.data, filas };
+    }
   }
 
-  return null;
+  return mejor?.tablas ?? null;
 }

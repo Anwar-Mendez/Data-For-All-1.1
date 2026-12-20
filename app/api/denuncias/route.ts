@@ -16,11 +16,18 @@ import { parseNucleoTablas } from "@/lib/nucleo-schema";
  *    el monitoreo puedan distinguirlos de datos reales.
  */
 
-// Por defecto el endpoint del convenio; se puede sobreescribir para pruebas
-// locales contra un stub (DFA_API_ENDPOINT).
-const NUCLEO_ENDPOINT =
-  process.env.DFA_API_ENDPOINT ?? "https://comedatos.qroo.gob.mx/api/NucleoDigital";
+const DEFAULT_NUCLEO_ENDPOINT = "https://comedatos.qroo.gob.mx/api/NucleoDigital";
 const UPSTREAM_TIMEOUT_MS = 8_000;
+
+/**
+ * El override solo cuenta si tiene contenido. `.env.example` documenta
+ * `DFA_API_ENDPOINT=` (vacío = endpoint del convenio) y `??` conservaría la
+ * cadena vacía, con lo que `fetch("")` fallaría siempre.
+ */
+function resolveEndpoint(): string {
+  const override = process.env.DFA_API_ENDPOINT?.trim();
+  return override || DEFAULT_NUCLEO_ENDPOINT;
+}
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -73,7 +80,7 @@ export async function GET() {
   let headersReceived = false;
 
   try {
-    response = await fetch(NUCLEO_ENDPOINT, {
+    response = await fetch(resolveEndpoint(), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -140,11 +147,22 @@ export async function GET() {
     return mockResponse("INVALID_SHAPE", response.status);
   }
 
-  return NextResponse.json(
-    { source: "api" as const, isMock: false, ...tablas },
-    {
-      status: 200,
-      headers: { ...NO_STORE_HEADERS, "X-Data-Source": "api" },
-    },
-  );
+  // La serialización también forma parte del límite de recuperación: un payload
+  // validado pero patológico puede desbordar la pila al serializar y debe caer
+  // en el fallback marcado, no en un 500.
+  try {
+    return NextResponse.json(
+      { source: "api" as const, isMock: false, ...tablas },
+      {
+        status: 200,
+        headers: { ...NO_STORE_HEADERS, "X-Data-Source": "api" },
+      },
+    );
+  } catch (error) {
+    console.error(
+      "[api/denuncias] No se pudo serializar la respuesta de NucleoDigital.",
+      error instanceof Error ? error.name : "error desconocido",
+    );
+    return mockResponse("INVALID_SHAPE", response.status);
+  }
 }

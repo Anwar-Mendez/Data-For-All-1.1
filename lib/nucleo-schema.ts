@@ -11,6 +11,10 @@
 // toleran (la UI ya las trata como `?? []`) y los arrays vacíos siguen siendo
 // válidos. Se aceptan las dos envolturas reales: tablas en la raíz o dentro de
 // `datosTablas`.
+//
+// Los esquemas NO usan `.passthrough()`: los campos no declarados se descartan.
+// Así una respuesta con estructuras anidadas enormes o con datos que la UI no
+// necesita no se reenvía al navegador ni puede reventar la serialización.
 
 import { z } from "zod";
 
@@ -22,8 +26,7 @@ const servidorPublicoSchema = z
     cargo_grado_servidor: z.string(),
     tipo_de_falta: z.string(),
     unidad_investigadora: z.string(),
-  })
-  .passthrough();
+  });
 
 const denunciaBasicaSchema = z
   .object({
@@ -31,31 +34,27 @@ const denunciaBasicaSchema = z
     fecha_emision: z.string(),
     razon_justificacion: z.string(),
     estado_denuncia: z.string(),
-  })
-  .passthrough();
+  });
 
 const denuncianteSchema = z
   .object({
     denuncia_id: z.number(),
     calidad_denunciante: z.string(),
-  })
-  .passthrough();
+  });
 
 const faltaSchema = z
   .object({
     denuncia_id: z.number(),
     tipo_falta: z.string(),
     area_proyecto_vinculado: z.string(),
-  })
-  .passthrough();
+  });
 
 const procesoSchema = z
   .object({
     denuncia_id: z.number(),
     plazos_legales_dias: z.number(),
     medidas_cautelares: z.string(),
-  })
-  .passthrough();
+  });
 
 const resolucionSchema = z
   .object({
@@ -64,8 +63,7 @@ const resolucionSchema = z
     resultado_fallo: z.string().nullable().optional(),
     tipo_sancion_impuesta: z.string().nullable().optional(),
     monto_suspension: z.number().nullable().optional(),
-  })
-  .passthrough();
+  });
 
 /** Tablas que la interfaz sabe leer, normalizadas en la raíz de la respuesta. */
 export const nucleoTablasSchema = z
@@ -77,8 +75,7 @@ export const nucleoTablasSchema = z
     h25_falta_clasif: z.array(faltaSchema).optional(),
     h25_proc_inv: z.array(procesoSchema).optional(),
     h25_res_sanc: z.array(resolucionSchema).optional(),
-  })
-  .passthrough();
+  });
 
 export type NucleoTablas = z.infer<typeof nucleoTablasSchema>;
 

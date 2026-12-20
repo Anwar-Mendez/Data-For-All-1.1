@@ -12,7 +12,7 @@ import { pruneRateLimitBuckets, rateLimit, rateLimitIdentity } from "@/lib/rate-
 import {
   SESSION_COOKIE,
   SESSION_MAX_AGE,
-  isSecretUsable,
+  resolveSigningKey,
   safeEqual,
   signSession,
 } from "@/lib/session";
@@ -36,11 +36,14 @@ export async function POST(request: Request) {
     );
   }
 
-  const secret = process.env.AUTH_SECRET;
   const adminEmail = process.env.DFA_ADMIN_EMAIL?.trim();
   const adminPassword = process.env.DFA_ADMIN_PASSWORD;
 
-  if (!isSecretUsable(secret) || !adminEmail || !adminPassword) {
+  // El material de firma se deriva del secreto y de la cuenta vigente: cambiar
+  // la contraseña o el correo invalida las sesiones ya emitidas.
+  const signingKey = await resolveSigningKey();
+
+  if (!signingKey || !adminEmail || !adminPassword) {
     console.error(
       "Login no configurado: revisa AUTH_SECRET, DFA_ADMIN_EMAIL y DFA_ADMIN_PASSWORD.",
     );
@@ -81,7 +84,7 @@ export async function POST(request: Request) {
       role: "admin",
       exp: Math.floor(Date.now() / 1000) + SESSION_MAX_AGE,
     },
-    secret,
+    signingKey,
   );
 
   const response = NextResponse.json({ ok: true, email: adminEmail });

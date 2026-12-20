@@ -5,7 +5,7 @@
 
 import { NextResponse } from "next/server";
 
-import { SESSION_COOKIE, verifySession } from "@/lib/session";
+import { SESSION_COOKIE, resolveSigningKey, verifySession } from "@/lib/session";
 
 export async function GET(request: Request) {
   const cookieHeader = request.headers.get("cookie") ?? "";
@@ -15,11 +15,7 @@ export async function GET(request: Request) {
     .find((part) => part.startsWith(`${SESSION_COOKIE}=`))
     ?.slice(SESSION_COOKIE.length + 1);
 
-  const session = await verifySession(
-    token,
-    process.env.AUTH_SECRET,
-    process.env.DFA_ADMIN_EMAIL,
-  );
+  const session = await verifySession(token, await resolveSigningKey());
 
   return NextResponse.json(
     {

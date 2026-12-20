@@ -8,13 +8,16 @@
 
 import { NextResponse, type NextRequest } from "next/server";
 
-import { SESSION_COOKIE, verifySession } from "@/lib/session";
+import { SESSION_COOKIE, resolveSigningKey, verifySession } from "@/lib/session";
 
 export async function proxy(request: NextRequest) {
+  // El material de firma se deriva de la configuración vigente: si la cuenta o
+  // la contraseña cambian (o faltan), las cookies anteriores dejan de valer.
+  const signingKey = await resolveSigningKey();
+
   const session = await verifySession(
     request.cookies.get(SESSION_COOKIE)?.value,
-    process.env.AUTH_SECRET,
-    process.env.DFA_ADMIN_EMAIL,
+    signingKey,
   );
 
   if (session) {

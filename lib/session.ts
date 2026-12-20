@@ -51,24 +51,63 @@ async function importHmacKey(secret: string): Promise<CryptoKey> {
 /** Longitud mínima exigida al secreto de firma. */
 export const MIN_SECRET_LENGTH = 32;
 
-export function isSecretUsable(secret: string | undefined): secret is string {
+export function isSecretUsable(secret: string | null | undefined): secret is string {
   return typeof secret === "string" && secret.length >= MIN_SECRET_LENGTH;
 }
 
 /**
+ * Material de firma de las sesiones.
+ *
+ * Se deriva de `AUTH_SECRET` **y** de la cuenta administradora vigente
+ * (`DFA_ADMIN_EMAIL` + `DFA_ADMIN_PASSWORD`). Así, cambiar la contraseña, el
+ * correo o el secreto invalida las sesiones ya emitidas: no basta con que la
+ * cuenta vuelva a configurarse igual para que una cookie antigua siga sirviendo
+ * (el caso que detectó la revisión: restaurar el correo anterior devolvía el
+ * acceso al antiguo titular durante las 8 horas de vida del token).
+ *
+ * Devuelve `null` si la configuración está incompleta: los llamantes deben
+ * tratar ese caso como "no hay sesión válida" (falla cerrado).
+ */
+export async function deriveSigningKey(
+  secret: string | undefined,
+  adminEmail: string | undefined,
+  adminPassword: string | undefined,
+): Promise<string | null> {
+  if (!isSecretUsable(secret)) return null;
+
+  const email = adminEmail?.trim().toLowerCase();
+  if (!email || !adminPassword?.trim()) return null;
+
+  const material = `${secret}\u0000${email}\u0000${adminPassword}`;
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(material));
+
+  return toBase64Url(new Uint8Array(digest));
+}
+
+/** Deriva el material de firma desde las variables de entorno actuales. */
+export async function resolveSigningKey(): Promise<string | null> {
+  return deriveSigningKey(
+    process.env.AUTH_SECRET,
+    process.env.DFA_ADMIN_EMAIL,
+    process.env.DFA_ADMIN_PASSWORD,
+  );
+}
+
+/**
  * Firma un payload y devuelve el token `<payload>.<firma>` en base64url.
- * Lanza si el secreto no cumple el mínimo, para no emitir sesiones débiles.
+ * Lanza si el material de firma no cumple el mínimo, para no emitir sesiones
+ * débiles.
  */
 export async function signSession(
   payload: SessionPayload,
-  secret: string,
+  signingKey: string,
 ): Promise<string> {
-  if (!isSecretUsable(secret)) {
-    throw new Error("AUTH_SECRET ausente o demasiado corto");
+  if (!isSecretUsable(signingKey)) {
+    throw new Error("material de firma ausente o demasiado corto");
   }
 
   const body = toBase64Url(encoder.encode(JSON.stringify(payload)));
-  const key = await importHmacKey(secret);
+  const key = await importHmacKey(signingKey);
   const signature = await crypto.subtle.sign(
     "HMAC",
     key,
@@ -80,22 +119,18 @@ export async function signSession(
 
 /**
  * Verifica firma y expiración. Devuelve `null` ante cualquier anomalía
- * (token ausente, malformado, firma inválida, caducado o emitido para otra
- * cuenta): falla cerrado.
+ * (token ausente, malformado, firma inválida o caducado): falla cerrado.
  *
- * `expectedEmail` es la cuenta administradora configurada AHORA y es
- * obligatoria: sin ella no se puede comprobar la autorización vigente y la
- * sesión se rechaza. Si cambia `DFA_ADMIN_EMAIL`, las sesiones emitidas para la
- * cuenta anterior dejan de ser válidas aunque conserven firma y plazo; sin esta
- * comprobación, la autoridad administrativa sobreviviría al relevo del
- * administrador (y con un DFA_ADMIN_EMAIL vacío no se comprobaría nada).
+ * `signingKey` es el material derivado de la configuración vigente
+ * (ver deriveSigningKey). Si la cuenta o la contraseña cambiaron, la firma deja
+ * de validar; si la configuración falta, el llamante pasa `null` y no hay
+ * sesión válida.
  */
 export async function verifySession(
   token: string | undefined | null,
-  secret: string | undefined,
-  expectedEmail?: string,
+  signingKey: string | null | undefined,
 ): Promise<SessionPayload | null> {
-  if (!token || !isSecretUsable(secret)) return null;
+  if (!token || !isSecretUsable(signingKey)) return null;
 
   const separator = token.lastIndexOf(".");
   if (separator <= 0 || separator === token.length - 1) return null;
@@ -110,7 +145,7 @@ export async function verifySession(
     return null;
   }
 
-  const key = await importHmacKey(secret);
+  const key = await importHmacKey(signingKey);
 
   let valid = false;
   try {
@@ -140,14 +175,10 @@ export async function verifySession(
   if (typeof candidate.exp !== "number") return null;
   if (candidate.exp * 1000 <= Date.now()) return null;
 
-  // La cuenta administradora debe estar configurada. Antes, si
-  // DFA_ADMIN_EMAIL quedaba vacío, la comprobación se saltaba y una sesión
-  // antigua seguía abriendo /admin (CWE-863). Ahora se rechaza: falla cerrado.
-  if (!expectedEmail || !expectedEmail.trim()) return null;
-
-  if (candidate.email.trim().toLowerCase() !== expectedEmail.trim().toLowerCase()) {
-    return null;
-  }
+  // El correo y la contraseña vigentes ya forman parte del material de firma,
+  // así que una sesión emitida para otra cuenta no valida. Se mantiene además
+  // la comprobación del rol y del correo no vacío.
+  if (!candidate.email.trim()) return null;
 
   return { email: candidate.email, role: candidate.role, exp: candidate.exp };
 }

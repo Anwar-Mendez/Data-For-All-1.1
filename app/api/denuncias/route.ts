@@ -137,6 +137,10 @@ export async function GET() {
       body: JSON.stringify({ email, password }),
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       cache: "no-store",
+      // La petición lleva token y contraseña: no se siguen redirecciones. Un
+      // 307/308 reenviaría el cuerpo (correo y contraseña) al destino, y validar
+      // solo la URL inicial no protege ese destino.
+      redirect: "error",
     });
 
     headersReceived = true;
@@ -184,15 +188,36 @@ export async function GET() {
     return mockResponse("INVALID_JSON", response.status);
   }
 
-  // Se normalizan las tablas a la raíz: los consumidores leen
-  // `h25_*` directamente o vía `datosTablas ?? raw`, y ambos casos siguen
-  // funcionando con esta forma.
-  const tablas = parseNucleoTablas(json);
-  if (!tablas) {
+  // Se normalizan las tablas a la raíz: los consumidores leen `h25_*` directo
+  // o vía `datosTablas ?? raw`, y ambos casos siguen funcionando así.
+  const resultado = parseNucleoTablas(json);
+  if (!resultado) {
     console.error(
-      "[api/denuncias] La respuesta de NucleoDigital no tiene las tablas ni los campos esperados.",
+      "[api/denuncias] Ninguna tabla conocida de NucleoDigital tiene la forma esperada.",
     );
     return mockResponse("INVALID_SHAPE", response.status);
+  }
+
+  const { tablas, tablasInvalidas, tablasEnConflicto } = resultado;
+  // Respuesta parcial: se entregan las tablas válidas y se informa cuáles
+  // faltan, en lugar de sustituir todo por ejemplos.
+  const parcial = tablasInvalidas.length > 0;
+  const conConflicto = tablasEnConflicto.length > 0;
+  const codigoAviso = parcial
+    ? "PARTIAL_TABLES"
+    : conConflicto
+      ? "CONFLICTING_TABLES"
+      : undefined;
+
+  if (parcial) {
+    console.warn(
+      `[api/denuncias] Respuesta parcial; tablas omitidas: ${tablasInvalidas.join(", ")}.`,
+    );
+  }
+  if (conConflicto) {
+    console.warn(
+      `[api/denuncias] La raíz y datosTablas discrepan en: ${tablasEnConflicto.join(", ")}; se usa la raíz.`,
+    );
   }
 
   // La serialización también forma parte del límite de recuperación: un payload
@@ -200,10 +225,27 @@ export async function GET() {
   // en el fallback marcado, no en un 500.
   try {
     return NextResponse.json(
-      { source: "api" as const, isMock: false, ...tablas },
+      {
+        source: "api" as const,
+        isMock: false,
+        upstream: codigoAviso
+          ? {
+              ok: false,
+              code: codigoAviso,
+              httpStatus: response.status,
+              invalidTables: tablasInvalidas,
+              conflictingTables: tablasEnConflicto,
+            }
+          : { ok: true, code: undefined, httpStatus: response.status },
+        ...tablas,
+      },
       {
         status: 200,
-        headers: { ...NO_STORE_HEADERS, "X-Data-Source": "api" },
+        headers: {
+          ...NO_STORE_HEADERS,
+          "X-Data-Source": "api",
+          ...(codigoAviso ? { "X-Data-Warning": codigoAviso } : {}),
+        },
       },
     );
   } catch (error) {

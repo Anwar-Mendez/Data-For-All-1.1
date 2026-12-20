@@ -66,16 +66,22 @@ const resolucionSchema = z
   });
 
 /** Tablas que la interfaz sabe leer, normalizadas en la raíz de la respuesta. */
-export const nucleoTablasSchema = z
-  .object({
-    h25_denuncias_bas: z.array(denunciaBasicaSchema).optional(),
-    h25_sp: z.array(servidorPublicoSchema).optional(),
-    h25_datos_sp: z.array(servidorPublicoSchema).optional(),
-    h25_denunc_anon: z.array(denuncianteSchema).optional(),
-    h25_falta_clasif: z.array(faltaSchema).optional(),
-    h25_proc_inv: z.array(procesoSchema).optional(),
-    h25_res_sanc: z.array(resolucionSchema).optional(),
-  });
+/** Esquema de cada tabla conocida, para validarlas de forma independiente. */
+const ESQUEMAS_POR_TABLA = {
+  h25_denuncias_bas: z.array(denunciaBasicaSchema),
+  h25_sp: z.array(servidorPublicoSchema),
+  h25_datos_sp: z.array(servidorPublicoSchema),
+  h25_denunc_anon: z.array(denuncianteSchema),
+  h25_falta_clasif: z.array(faltaSchema),
+  h25_proc_inv: z.array(procesoSchema),
+  h25_res_sanc: z.array(resolucionSchema),
+} as const;
+
+export const nucleoTablasSchema = z.object(
+  Object.fromEntries(
+    Object.entries(ESQUEMAS_POR_TABLA).map(([tabla, esquema]) => [tabla, esquema.optional()]),
+  ),
+);
 
 export type NucleoTablas = z.infer<typeof nucleoTablasSchema>;
 
@@ -93,48 +99,83 @@ function esObjeto(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Número total de filas conocidas: mide qué conjunto de tablas es más rico. */
-function puntuarTablas(tablas: NucleoTablas): number {
-  let filas = 0;
-  for (const tabla of TABLAS_CONOCIDAS) {
-    const valor = (tablas as Record<string, unknown>)[tabla];
-    if (Array.isArray(valor)) filas += valor.length;
-  }
-  return filas;
+export interface NucleoTablasResultado {
+  tablas: NucleoTablas;
+  /** Tablas conocidas cuya forma no era válida: se omiten y se informan. */
+  tablasInvalidas: string[];
+  /**
+   * Tablas que la raíz y `datosTablas` traen válidas pero con contenido
+   * distinto. Se resuelve con una regla determinista (gana la raíz) y se
+   * informa, porque ninguna de las dos reviews puede saber cuál es el dato
+   * bueno: ocultarlo sería peor que mostrarlo.
+   */
+  tablasEnConflicto: string[];
 }
 
+type TablaConocida = (typeof TABLAS_CONOCIDAS)[number];
+
 /**
- * Devuelve las tablas validadas o `null` si el payload no sirve.
+ * Valida la respuesta y devuelve las tablas aprovechables.
  *
- * Se exige que el candidato contenga al menos una tabla conocida: sin eso, un
- * objeto como `{ "datosTablas": {} }` pasaría por válido por tener todas las
- * propiedades opcionales.
+ * La validación es POR TABLA y no por payload completo: si `h25_proc_inv`
+ * viene malformado pero las denuncias y clasificaciones están bien, se entregan
+ * estas últimas en lugar de sustituir todo por ejemplos (que es lo que hacía el
+ * rechazo global). Las tablas inválidas nunca se reenvían: se omiten y se
+ * informan en `tablasInvalidas`.
  *
- * Cuando la respuesta trae tablas tanto en la raíz como en `datosTablas` se
- * elige el conjunto con más filas, no el primero que valide: una raíz válida
- * pero vacía no debe tapar los registros reales del sobre anidado (era el
- * orden que usaban el seguimiento y el panel). En empate gana la raíz.
+ * Cuando la respuesta trae una tabla tanto en la raíz como en `datosTablas`,
+ * gana la de la raíz si es válida; si la raíz no la trae o no es válida, se usa
+ * la del sobre. Un array vacío de la raíz cuenta como valor válido (significa
+ * "cero registros"), así que prevalece sobre un sobre poblado: es una regla
+ * determinista, y el conflicto se informa en `tablasEnConflicto` en lugar de
+ * esconderse.
+ *
+ * Devuelve `null` solo si NINGUNA tabla conocida es válida: ahí sí corresponde
+ * el fallback marcado como `INVALID_SHAPE`.
  */
-export function parseNucleoTablas(payload: unknown): NucleoTablas | null {
+export function parseNucleoTablas(payload: unknown): NucleoTablasResultado | null {
   if (!esObjeto(payload)) return null;
 
   const candidatos: Record<string, unknown>[] = [payload];
   if (esObjeto(payload.datosTablas)) candidatos.push(payload.datosTablas);
 
-  let mejor: { tablas: NucleoTablas; filas: number } | null = null;
+  const tablas: Record<string, unknown> = {};
+  const tablasInvalidas = new Set<string>();
+  const tablasEnConflicto = new Set<string>();
+  let validas = 0;
 
-  for (const candidato of candidatos) {
-    const tieneTablaConocida = TABLAS_CONOCIDAS.some((tabla) => tabla in candidato);
-    if (!tieneTablaConocida) continue;
+  for (const tabla of TABLAS_CONOCIDAS) {
+    const esquema = ESQUEMAS_POR_TABLA[tabla as TablaConocida];
+    let aceptado = false;
 
-    const parsed = nucleoTablasSchema.safeParse(candidato);
-    if (!parsed.success) continue;
+    // Se revisan TODOS los candidatos, no solo el primero: hace falta comparar
+    // los demás para detectar si discrepan con el valor aceptado.
+    for (const candidato of candidatos) {
+      if (!(tabla in candidato)) continue;
 
-    const filas = puntuarTablas(parsed.data);
-    if (mejor === null || filas > mejor.filas) {
-      mejor = { tablas: parsed.data, filas };
+      const parsed = esquema.safeParse(candidato[tabla]);
+      if (!parsed.success) {
+        tablasInvalidas.add(tabla);
+        continue;
+      }
+      tablasInvalidas.delete(tabla);
+
+      if (!aceptado) {
+        // El primer candidato válido gana; la raíz va primero.
+        tablas[tabla] = parsed.data;
+        aceptado = true;
+        validas += 1;
+      } else if (JSON.stringify(tablas[tabla]) !== JSON.stringify(parsed.data)) {
+        tablasEnConflicto.add(tabla);
+      }
     }
   }
 
-  return mejor?.tablas ?? null;
+  if (validas === 0) return null;
+
+  return {
+    tablas: tablas as NucleoTablas,
+    tablasInvalidas: [...tablasInvalidas],
+    tablasEnConflicto: [...tablasEnConflicto],
+  };
 }

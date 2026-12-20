@@ -83,10 +83,12 @@ export async function signSession(
  * (token ausente, malformado, firma inválida, caducado o emitido para otra
  * cuenta): falla cerrado.
  *
- * `expectedEmail` es la cuenta administradora configurada AHORA. Si cambia
- * `DFA_ADMIN_EMAIL`, las sesiones emitiradas para la cuenta anterior dejan de
- * ser válidas aunque conserven firma y plazo; sin esta comprobación, la
- * autoridad administrativa sobreviviría al relevó del administrador.
+ * `expectedEmail` es la cuenta administradora configurada AHORA y es
+ * obligatoria: sin ella no se puede comprobar la autorización vigente y la
+ * sesión se rechaza. Si cambia `DFA_ADMIN_EMAIL`, las sesiones emitidas para la
+ * cuenta anterior dejan de ser válidas aunque conserven firma y plazo; sin esta
+ * comprobación, la autoridad administrativa sobreviviría al relevo del
+ * administrador (y con un DFA_ADMIN_EMAIL vacío no se comprobaría nada).
  */
 export async function verifySession(
   token: string | undefined | null,
@@ -138,10 +140,12 @@ export async function verifySession(
   if (typeof candidate.exp !== "number") return null;
   if (candidate.exp * 1000 <= Date.now()) return null;
 
-  if (
-    expectedEmail &&
-    candidate.email.trim().toLowerCase() !== expectedEmail.trim().toLowerCase()
-  ) {
+  // La cuenta administradora debe estar configurada. Antes, si
+  // DFA_ADMIN_EMAIL quedaba vacío, la comprobación se saltaba y una sesión
+  // antigua seguía abriendo /admin (CWE-863). Ahora se rechaza: falla cerrado.
+  if (!expectedEmail || !expectedEmail.trim()) return null;
+
+  if (candidate.email.trim().toLowerCase() !== expectedEmail.trim().toLowerCase()) {
     return null;
   }
 

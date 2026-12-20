@@ -3,6 +3,7 @@
 import { FormEvent, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import { resolveInternalRedirect } from '@/lib/safe-redirect';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -36,22 +37,14 @@ export default function LoginPage() {
         return;
       }
 
-      // Solo rutas de nuestro origen. No basta con que empiece por "/":
-      // valores como `/\example.org` los resuelve el navegador como un origen
-      // externo. Se resuelve la URL y se compara el origen resultante.
+      // Solo rutas de nuestro origen: ver lib/safe-redirect.ts (cubre la
+      // normalización del navegador, p. ej. `/.//evil.example`).
       const nextParam = new URLSearchParams(window.location.search).get('next');
-      let target = '/admin';
-
-      if (nextParam) {
-        try {
-          const resolved = new URL(nextParam, window.location.origin);
-          if (resolved.origin === window.location.origin) {
-            target = `${resolved.pathname}${resolved.search}${resolved.hash}`;
-          }
-        } catch {
-          // Valor inválido: se usa el destino por defecto.
-        }
-      }
+      const target = resolveInternalRedirect(
+        nextParam,
+        window.location.origin,
+        '/admin'
+      );
 
       router.replace(target);
       router.refresh();

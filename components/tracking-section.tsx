@@ -22,7 +22,7 @@ type ApiServidorPublico = {
   denuncia_id: number;
   organismo_alcaldia: string;
   cargo_grado_servidor: string;
-  tipo_de_falta: string;
+  tipo_de_falta?: string;
   unidad_investigadora?: string;
 };
 

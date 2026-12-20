@@ -530,4 +530,61 @@ describe("integración HTTP de solicitudes y gateway", { concurrency: 1 }, () =>
     assert.equal(body.nestedEnvelope.tables.h25_datos_sp?.[0]?.unidad_investigadora, undefined);
     assert.equal(body.nestedEnvelope.tables.h25_sp, undefined);
   });
+
+  it("gateway conserva oficial sin tipo propio con clasificación del mismo snapshot", async () => {
+    const oficial = (organismo) => ({
+      id_sp: 7,
+      denuncia_id: 42,
+      organismo_alcaldia: organismo,
+      cargo_grado_servidor: "Servidor",
+      unidad_investigadora: "Unidad",
+    });
+    const denuncia = { folio_id: 42, fecha_emision: "2025-01-01", estado_denuncia: "En curso" };
+    gatewayPayload = {
+      h25_denuncias_bas: [denuncia],
+      h25_sp: [oficial("Root")],
+      h25_falta_clasif: [{ denuncia_id: 42, tipo_falta: "Etica" }],
+      datosTablas: {
+        h25_denuncias_bas: [denuncia],
+        h25_datos_sp: [oficial("Nested")],
+        h25_falta_clasif: [{ denuncia_id: 42, tipo_falta: "Otra" }],
+      },
+    };
+
+    const response = await fetch(`${baseUrl}/api/denuncias`, { cache: "no-store" });
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(body.h25_sp?.[0]?.organismo_alcaldia, "Root");
+    assert.equal(body.h25_sp?.[0]?.tipo_de_falta, undefined);
+    assert.equal(body.h25_falta_clasif?.[0]?.tipo_falta, "Etica");
+    assert.ok(body.nestedEnvelope);
+    assert.equal(
+      body.nestedEnvelope.tables.h25_datos_sp?.[0]?.organismo_alcaldia,
+      "Nested",
+    );
+    assert.equal(body.nestedEnvelope.tables.h25_datos_sp?.[0]?.tipo_de_falta, undefined);
+    assert.equal(body.nestedEnvelope.tables.h25_falta_clasif?.[0]?.tipo_falta, "Otra");
+    assert.equal(body.nestedEnvelope.tables.h25_sp, undefined);
+  });
+
+  it("gateway normaliza folio decimal y sigue rechazando sufijos", async () => {
+    const denuncia = (folio_id) => ({
+      folio_id,
+      fecha_emision: "2025-01-01",
+      estado_denuncia: "En curso",
+    });
+    gatewayPayload = {
+      h25_denuncias_bas: [denuncia("10001"), denuncia("10001abc"), denuncia(10002)],
+      h25_sp: [],
+    };
+
+    const response = await fetch(`${baseUrl}/api/denuncias`, { cache: "no-store" });
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.deepEqual(
+      body.h25_denuncias_bas?.map((row) => row.folio_id),
+      [10001, 10002],
+    );
+    assert.equal(body.upstream?.invalidRows?.h25_denuncias_bas, 1);
+  });
 });

@@ -336,7 +336,7 @@ test("conserva el organismo sin id_sp en ambos alias y valida el tipo presente",
   assert.equal(result.tablasInvalidas.includes("h25_datos_sp"), false);
 });
 
-test("denuncia_id y campos consumidos siguen siendo obligatorios en ambos alias", () => {
+test("denuncia_id, organismo y cargo siguen siendo obligatorios en ambos alias", () => {
   const base = {
     denuncia_id: 42,
     organismo_alcaldia: "Alcaldía",
@@ -353,7 +353,6 @@ test("denuncia_id y campos consumidos siguen siendo obligatorios en ambos alias"
     { ...base, denuncia_id: "42" },
     sinOrganismo,
     sinCargo,
-    { ...base, tipo_de_falta: null },
   ];
 
   const result = parseNucleoTablas({
@@ -367,8 +366,8 @@ test("denuncia_id y campos consumidos siguen siendo obligatorios en ambos alias"
   assert.equal(result.tablas.h25_datos_sp?.length, 1);
   assert.equal(result.tablas.h25_sp[0].organismo_alcaldia, "Alcaldía");
   assert.equal(result.tablas.h25_datos_sp[0].organismo_alcaldia, "Alcaldía");
-  assert.equal(result.filasInvalidas.h25_sp, 4);
-  assert.equal(result.filasInvalidas.h25_datos_sp, 4);
+  assert.equal(result.filasInvalidas.h25_sp, 3);
+  assert.equal(result.filasInvalidas.h25_datos_sp, 3);
   assert.equal(result.tablasInvalidas.includes("h25_sp"), false);
   assert.equal(result.tablasInvalidas.includes("h25_datos_sp"), false);
 });
@@ -401,4 +400,77 @@ test("conserva el organismo sin unidad investigadora en ambos alias y valida su 
   assert.equal(result.filasInvalidas.h25_datos_sp, undefined);
   assert.equal(result.tablasInvalidas.includes("h25_sp"), false);
   assert.equal(result.tablasInvalidas.includes("h25_datos_sp"), false);
+});
+
+test("conserva el oficial sin tipo propio cuando la clasificación sí lo aporta", () => {
+  const oficial = (tipo_de_falta) => ({
+    id_sp: 7,
+    denuncia_id: 42,
+    organismo_alcaldia: "Alcaldía",
+    cargo_grado_servidor: "Servidor",
+    unidad_investigadora: "Unidad",
+    ...(tipo_de_falta === undefined ? {} : { tipo_de_falta }),
+  });
+  const result = parseNucleoTablas({
+    h25_denuncias_bas: [bas(42)],
+    h25_sp: [oficial(undefined), oficial(null), oficial(123)],
+    h25_datos_sp: [oficial(undefined)],
+    h25_falta_clasif: [{ denuncia_id: 42, tipo_falta: "Etica" }],
+  });
+
+  assert.ok(result);
+  assert.equal(result.tablas.h25_sp?.length, 2);
+  assert.equal(result.tablas.h25_datos_sp?.length, 1);
+  assert.equal(result.tablas.h25_sp[0].organismo_alcaldia, "Alcaldía");
+  assert.equal(result.tablas.h25_sp[0].cargo_grado_servidor, "Servidor");
+  assert.equal(result.tablas.h25_sp[0].tipo_de_falta, undefined);
+  assert.equal(result.tablas.h25_sp[1].tipo_de_falta, undefined);
+  assert.equal(result.tablas.h25_falta_clasif[0].tipo_falta, "Etica");
+  assert.equal(result.filasInvalidas.h25_sp, 1);
+  assert.equal(result.filasInvalidas.h25_datos_sp, undefined);
+});
+
+test("la clasificación sigue exigiendo un tipo de falta válido", () => {
+  const result = parseNucleoTablas({
+    h25_sp: [],
+    h25_falta_clasif: [
+      { denuncia_id: 42, tipo_falta: "Etica" },
+      { denuncia_id: 43 },
+      { denuncia_id: 44, tipo_falta: null },
+    ],
+  });
+
+  assert.ok(result);
+  assert.equal(result.tablas.h25_falta_clasif?.length, 1);
+  assert.equal(result.tablas.h25_falta_clasif[0].tipo_falta, "Etica");
+  assert.equal(result.filasInvalidas.h25_falta_clasif, 2);
+});
+
+test("normaliza folios decimales sin aceptar identificadores ambiguos", () => {
+  const denuncia = (folio_id) => ({ ...bas(1), folio_id });
+  const result = parseNucleoTablas({
+    h25_denuncias_bas: [
+      denuncia("10001"),
+      denuncia("10001abc"),
+      denuncia("1.5"),
+      denuncia("9007199254740992"),
+      denuncia(10002),
+    ],
+    h25_falta_clasif: [
+      { denuncia_id: 10001, tipo_falta: "Etica" },
+      { denuncia_id: 10002, tipo_falta: "Otra" },
+    ],
+  });
+
+  assert.ok(result);
+  assert.deepEqual(
+    result.tablas.h25_denuncias_bas.map((row) => row.folio_id),
+    [10001, 10002],
+  );
+  assert.equal(result.filasInvalidas.h25_denuncias_bas, 3);
+  const folio = result.tablas.h25_denuncias_bas[0].folio_id;
+  const clasificacion = result.tablas.h25_falta_clasif.find(
+    (row) => row.denuncia_id === folio,
+  );
+  assert.equal(clasificacion?.tipo_falta, "Etica");
 });

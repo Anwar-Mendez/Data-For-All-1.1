@@ -20,6 +20,7 @@
 import { z } from "zod";
 
 import type { TableSource } from "@/lib/nucleo-provenance";
+import { parseFolio } from "./folio.ts";
 
 const servidorPublicoSchema = z
   .object({
@@ -32,7 +33,12 @@ const servidorPublicoSchema = z
     denuncia_id: z.number(),
     organismo_alcaldia: z.string(),
     cargo_grado_servidor: z.string(),
-    tipo_de_falta: z.string(),
+    // La clasificación puede aportar el tipo sin borrar organismo y cargo.
+    // Ausente o null se conserva; un tipo presente incorrecto invalida la fila.
+    tipo_de_falta: z
+      .string()
+      .nullish()
+      .transform((value) => value ?? undefined),
     // Admin no la lee y Tracking ya muestra "No disponible". Ausente o null
     // conserva los demás datos; un tipo presente incorrecto invalida la fila.
     unidad_investigadora: z
@@ -43,7 +49,12 @@ const servidorPublicoSchema = z
 
 const denunciaBasicaSchema = z
   .object({
-    folio_id: z.number(),
+    // Conserva el caso decimal que Petitions ya mostraba, pero normaliza a
+    // número seguro con la misma gramática de las rutas antes de hacer joins.
+    folio_id: z.preprocess(
+      (value) => (typeof value === "string" ? parseFolio(value) : value),
+      z.number(),
+    ),
     fecha_emision: z.string(),
     // Petitions solo necesita folio, fecha y estado. Una justificación
     // ausente no debe borrar una denuncia aprovechable; las vistas que sí la

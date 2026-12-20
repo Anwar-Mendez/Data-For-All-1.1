@@ -126,6 +126,12 @@ export interface NucleoTablasResultado {
    * denuncias del otro envelope.
    */
   tablasDeOtroSobre: string[];
+  /**
+   * Alternativas relacionadas que sí comparten el origen de la denuncia
+   * seleccionada. Solo contienen candidates no elegidos en `tablas`; permiten
+   * recuperar datos del mismo snapshot sin mezclar los dos envelopes.
+   */
+  tablasDelMismoSobre: NucleoTablas;
 }
 
 export type TablaConocida = (typeof TABLAS_CONOCIDAS)[number];
@@ -167,6 +173,9 @@ export function parseNucleoTablas(payload: unknown): NucleoTablasResultado | nul
   const tablasInvalidas = new Set<string>();
   const tablasEnConflicto = new Set<string>();
   const origenTablas: Partial<Record<TablaConocida, TableSource>> = {};
+  const validosPorTabla: Partial<
+    Record<TablaConocida, { origen: TableSource; data: unknown }[]>
+  > = {};
   let validas = 0;
 
   for (const tabla of TABLAS_CONOCIDAS) {
@@ -193,6 +202,8 @@ export function parseNucleoTablas(payload: unknown): NucleoTablasResultado | nul
       continue;
     }
 
+    validosPorTabla[tabla] = validos;
+
     // La raíz va primero: un array vacío también es un valor válido elegido.
     const seleccionado = validos[0];
     tablas[tabla] = seleccionado.data;
@@ -212,11 +223,21 @@ export function parseNucleoTablas(payload: unknown): NucleoTablasResultado | nul
   // vistas usan este dato para no atribuir una clasificación o resolución de
   // un snapshot a una denuncia del otro.
   const tablasDeOtroSobre = new Set<string>();
+  const tablasDelMismoSobre: Record<string, unknown> = {};
   const origenDenuncias = origenTablas.h25_denuncias_bas;
   if (origenDenuncias) {
     for (const tabla of TABLAS_RELACIONADAS) {
       const origen = origenTablas[tabla];
-      if (origen && origen !== origenDenuncias) tablasDeOtroSobre.add(tabla);
+      if (!origen || origen === origenDenuncias) continue;
+
+      tablasDeOtroSobre.add(tabla);
+      // La tabla normalizada conserva su precedencia root. Solo si existe un
+      // candidate válido del origen de la denuncia se conserva también como
+      // alternativa segura para las vistas; nunca se combinan ambos valores.
+      const alternativo = validosPorTabla[tabla]?.find(
+        (candidate) => candidate.origen === origenDenuncias,
+      );
+      if (alternativo) tablasDelMismoSobre[tabla] = alternativo.data;
     }
   }
 
@@ -226,5 +247,6 @@ export function parseNucleoTablas(payload: unknown): NucleoTablasResultado | nul
     tablasEnConflicto: [...tablasEnConflicto],
     origenTablas,
     tablasDeOtroSobre: [...tablasDeOtroSobre],
+    tablasDelMismoSobre: tablasDelMismoSobre as NucleoTablas,
   };
 }

@@ -204,6 +204,7 @@ export async function GET() {
     tablasEnConflicto,
     origenTablas,
     tablasDeOtroSobre,
+    tablasDelMismoSobre,
   } = resultado;
   // Respuesta parcial: se entregan las tablas válidas y se informa cuáles
   // faltan, en lugar de sustituir todo por ejemplos. Los avisos no se pisan:
@@ -251,6 +252,9 @@ export async function GET() {
           tableSources: origenTablas,
           mixedEnvelopeTables: tablasDeOtroSobre,
         },
+        // Alternativas validadas del mismo origen que la denuncia. La tabla
+        // normalizada de arriba conserva intacta su precedencia root.
+        sameEnvelopeTables: tablasDelMismoSobre,
         ...tablas,
       },
       {

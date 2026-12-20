@@ -12,7 +12,7 @@ import {
 } from "@/components/ui/select";
 import {
   getUpstreamCodes,
-  isSameEnvelope,
+  selectSameEnvelopeTable,
   type UpstreamMetadata,
 } from "@/lib/nucleo-provenance";
 
@@ -35,6 +35,9 @@ type ApiResponse = {
   upstream?: UpstreamMetadata;
   h25_denuncias_bas?: H25DenunciaBasica[];
   h25_falta_clasif?: H25FaltaClasif[];
+  sameEnvelopeTables?: {
+    h25_falta_clasif?: H25FaltaClasif[];
+  };
 };
 
 type DenunciaTabla = {
@@ -95,9 +98,12 @@ export default function Petitions() {
         const bas = data.h25_denuncias_bas ?? [];
         // No atribuir una clasificación de otro envelope a una denuncia aunque
         // coincida el folio: podría proceder de otro snapshot.
-        const faltas = isSameEnvelope(data.upstream, "h25_falta_clasif")
-          ? data.h25_falta_clasif ?? []
-          : [];
+        const faltas = selectSameEnvelopeTable(
+          data.upstream,
+          "h25_falta_clasif",
+          data.h25_falta_clasif,
+          data.sameEnvelopeTables?.h25_falta_clasif,
+        ) ?? [];
 
         const mapeadas: DenunciaTabla[] = bas.map((d) => {
           const falta = faltas.find((f) => f.denuncia_id === d.folio_id);
@@ -172,8 +178,8 @@ export default function Petitions() {
               {upstreamCodes.includes("MIXED_ENVELOPES") && (
                 <p>
                   <strong>Aviso: tablas de otro origen</strong> (MIXED_ENVELOPES):
-                  hay clasificaciones en un envelope distinto y no se atribuyen a estas
-                  denuncias.
+                  hay clasificaciones en envelopes distintos; solo se atribuyen las del
+                  mismo sobre que las denuncias.
                 </p>
               )}
               {!upstreamCodes.some((code) =>

@@ -7,7 +7,7 @@ on:
 
 jobs:
   verificar:
-    name: Tipos, lint y build
+    name: Pruebas, tipos, lint y build
     runs-on: ubuntu-latest
 
     steps:
@@ -21,6 +21,9 @@ jobs:
 
       - name: Instalar dependencias
         run: npm ci
+
+      - name: Pruebas
+        run: npm test
 
       - name: Comprobar tipos
         run: npm run typecheck

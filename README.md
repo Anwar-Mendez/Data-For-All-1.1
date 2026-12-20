@@ -62,6 +62,7 @@ permite el acceso (falla cerrado). No hay credenciales por defecto.
 | `npm start` | Sirve el build |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | ESLint (flat config) |
+| `npm test` | Pruebas unitarias y de integración HTTP con `node:test` |
 
 ## Autenticación
 
@@ -70,8 +71,11 @@ El panel `/admin` está protegido en el borde por `proxy.ts`:
 1. `POST /api/auth/login` valida contra `DFA_ADMIN_EMAIL` / `DFA_ADMIN_PASSWORD`
    comparando digests en tiempo constante y limitando intentos. La identidad del
    limitador no la elige el cliente: solo se lee `x-forwarded-for` cuando
-   `TRUST_PROXY_HEADERS=1` (ingress de confianza); si no, se usa una cubeta
-   compartida.
+   `TRUST_PROXY_HEADERS=1` (ingress de confianza); si no, todos comparten una
+   cubeta de 5 intentos por 15 minutos. En ese modo se acepta explícitamente que
+   tráfico anónimo pueda impedir **nuevos** logins del administrador; las sesiones
+   ya emitidas no se revocan. No se fía de cabeceras aportadas por el cliente:
+   en producción hace falta un ingress que suministre una identidad fiable.
 2. Si es correcto emite `dfa_session`: cookie **HttpOnly**, `SameSite=Lax`,
    `Secure` en producción.
 3. La firma no usa `AUTH_SECRET` en crudo: el material de firma se deriva de
@@ -99,19 +103,29 @@ Cómo se guarda esa solicitud:
   una línea a medias, se cierra con un salto de línea: **nunca se trunca**.
 - Al llegar a 5 MB el archivo se **archiva** con la fecha en el nombre y se
   empieza otro; no se rechazan solicitudes ni se borra nada. Hay además una
-  **cuota agregada de 50 MB** para todo el directorio (activo + archivados): al
-  alcanzarla se responde 503 hasta que alguien mueva o expurge archivos, porque
-  las rotaciones por sí solas podían agotar el volumen.
-- Cada registro se codifica una vez como buffer y se comprueba que `write`
-  devolvió todos los bytes antes de confirmar el folio: una escritura corta ya
-  no se reconoce como éxito.
+  **cuota agregada de 50 MB** para todo el directorio (activo + archivados). Antes
+  de escribir se suma el total actual, los bytes del registro pendiente y el salto
+  de línea de reparación cuando corresponda: un ajuste exacto se acepta y cualquier
+  exceso responde 503 hasta que alguien mueva o expurge archivos.
+- Cada registro se codifica una vez como buffer; el registro y el salto de
+  reparación comprueban que `write` devolvió todos los bytes antes de confirmar
+  el folio. Una escritura corta ya no se reconoce como éxito.
+- El formulario envía una `Idempotency-Key` UUID que conserva al reintentar y
+  descarta al editar o completar el envío. Dentro de la cola, el servidor busca
+  la clave en el activo y los archivados: con los mismos nombre, correo y mensaje
+  normalizados devuelve el folio original sin escribir otra línea; con otros datos
+  responde 409. Los clientes antiguos pueden seguir enviando sin clave, pero sus
+  envíos se tratan como intenciones independientes. El cupo de admisiones se cobra
+  antes de la deduplicación, así que los reintentos también consumen presupuesto;
+  la búsqueda secuencial en JSONL tiene un coste que crece con el almacén.
 - En Vercel (filesystem efímero) **se rechaza con 503** salvo que configures un
   `DFA_DATA_DIR` persistente: aceptar la solicitud prometería un folio que se
   perdería al reciclar la instancia. En cualquier despliegue, para durabilidad
   real hace falta un almacén externo (base de datos o correo institucional):
   este archivo vive en un solo host y no sobrevive a un rollback del proyecto.
 - Con varias instancias, cada una tiene su propio archivo: no hay coordinación
-  entre réplicas.
+  entre réplicas, tampoco para la deduplicación de reintentos. Para esas garantías
+  hace falta un almacén externo compartido.
 - El cuerpo se lee con un tope de **16 KiB en bytes** antes de parsear JSON. Se
   rechaza con 413 tanto si `Content-Length` ya lo delata como si un stream
   chunked lo supera sin declarar longitud; el límite no se basa solo en la
@@ -155,9 +169,12 @@ aprovechables:
   raíz ausente o inválida permite usar el sobre. Las discrepancias se marcan como
   `CONFLICTING_TABLES`.
 - Cada tabla conserva su procedencia en `upstream.tableSources` (`root` o
-  `nested`). Si una tabla relacionada procede del otro envelope, se señaliza con
-  `MIXED_ENVELOPES` y las vistas no la unen a las denuncias: un folio coincidente
-  no demuestra que ambos snapshots describan el mismo caso.
+  `nested`). Si la tabla normalizada relacionada procede del otro envelope, se
+  señaliza con `MIXED_ENVELOPES`. Cuando existe un candidate válido del mismo
+  origen que la denuncia, `sameEnvelopeTables` lo conserva sin cambiar la
+  precedencia root de la tabla normalizada; las vistas usan solo ese candidate
+  y nunca combinan ambos snapshots. Un folio coincidente no demuestra que sean
+  el mismo caso.
 - El endpoint se valida antes de enviar credenciales: se exige `https://` y no
   se siguen redirecciones (`redirect: "error"`), porque un 307/308 reenviaría el
   cuerpo con correo y contraseña.
@@ -177,4 +194,5 @@ aprovechables:
 
 - La API de NucleoDigital devuelve 502: falta coordinación con la institución.
 - `components/ui/` contiene componentes shadcn que hoy no se usan; conviene depurarlos.
-- No hay pruebas automatizadas: el CI solo valida tipos, lint y build.
+- No hay pruebas E2E de navegador para la interacción visual. `npm test` cubre
+  unidades y integración HTTP; el CI ejecuta además tipos, lint y build.

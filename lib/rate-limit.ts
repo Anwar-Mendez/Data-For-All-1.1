@@ -66,13 +66,15 @@ export function pruneRateLimitBuckets(): void {
  *
  * Solo se lee la cadena de proxies cuando `TRUST_PROXY_HEADERS=1`, es decir,
  * cuando existe un ingress de confianza delante. Se toma el ÚLTIMO salto
- * porque es el que afirma el proxy más cercano a nosotros; el prerequisite
- * documentado es que ese ingress reemplace o añada la cabecera, nunca que la
+ * porque es el que afirma el proxy más cercano a nosotros; la condición
+ * documentada es que ese ingress reemplace o añada la cabecera, nunca que la
  * reenvíe tal cual.
  *
  * Sin ingress de confianza se usa una cubeta compartida: el límite no se
- * puede evadir cambiando cabeceras, a costa de que un cliente pueda agotarlo
- * para todos. Por eso en producción debe activarse el ingress.
+ * puede evadir cambiando cabeceras, a costa de que tráfico anónimo pueda agotarlo
+ * para todos, incluidos los nuevos logins del administrador. Es una limitación
+ * aceptada y documentada; no debe resolverse confiando en cabeceras del cliente.
+ * En producción debe activarse un ingress que proporcione una identidad fiable.
  */
 export function rateLimitIdentity(request: Request): string {
   if (process.env.TRUST_PROXY_HEADERS !== "1") return "shared";
@@ -83,7 +85,7 @@ export function rateLimitIdentity(request: Request): string {
     .map((hop) => hop.trim())
     .filter(Boolean);
 
-  const identity = hops.at(-1) ?? request.headers.get("x-real-ip")?.trim();
-
-  return identity || "shared";
+  // No se usa X-Real-IP como alternativa: lo validado es que el ingress
+  // reescriba XFF, no que también limpie esta otra cabecera.
+  return hops.at(-1) || "shared";
 }

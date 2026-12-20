@@ -44,3 +44,19 @@ export function isSameEnvelope(
   if (!sources || !complaintSource) return true;
   return sources[table] === complaintSource;
 }
+
+/**
+ * Elige el valor que puede unirse a la denuncia sin mezclar snapshots.
+ *
+ * `matchingValue` solo debe proceder de `sameEnvelopeTables`, que el gateway
+ * completa exclusivamente con candidates del origen de la denuncia. Si no hay
+ * una alternativa segura, el resultado es `undefined`, no el valor del otro sobre.
+ */
+export function selectSameEnvelopeTable<T>(
+  upstream: UpstreamMetadata | null | undefined,
+  table: string,
+  selectedValue: T | undefined,
+  matchingValue: T | undefined,
+): T | undefined {
+  return isSameEnvelope(upstream, table) ? selectedValue : matchingValue;
+}

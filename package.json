@@ -7,7 +7,10 @@
     "dev": "next dev",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "start": "next start"
+    "start": "next start",
+    "test": "npm run test:unit && npm run test:integration",
+    "test:unit": "node --experimental-strip-types --test tests/unit/*.test.mjs",
+    "test:integration": "node --test tests/integration/*.test.mjs"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.10.0",

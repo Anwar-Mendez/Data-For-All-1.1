@@ -4,7 +4,7 @@ import { useState } from 'react';
 import PetitionResult from './petition-result';
 import {
   getUpstreamCodes,
-  isSameEnvelope,
+  selectSameEnvelopeTable,
   type UpstreamMetadata,
 } from '@/lib/nucleo-provenance';
 
@@ -53,22 +53,7 @@ type ApiResolucion = {
   monto_suspension?: number;
 };
 
-type ApiResponse = {
-  // Estructura de la API real
-  source?: 'api' | 'mock';
-  isMock?: boolean;
-  upstream?: UpstreamMetadata;
-  nombreEquipo?: string;
-  datosTablas?: {
-    h25_denuncias_bas?: ApiDenunciaBasica[];
-    h25_datos_sp?: ApiServidorPublico[];
-    h25_sp?: ApiServidorPublico[];
-    h25_denunc_anon?: ApiDenunciante[];
-    h25_falta_clasif?: ApiFaltaClasif[];
-    h25_proc_inv?: ApiProcInv[];
-    h25_res_sanc?: ApiResolucion[];
-  };
-  // Formato plano (mocks)
+type ApiTablas = {
   h25_denuncias_bas?: ApiDenunciaBasica[];
   h25_datos_sp?: ApiServidorPublico[];
   h25_sp?: ApiServidorPublico[];
@@ -76,6 +61,16 @@ type ApiResponse = {
   h25_falta_clasif?: ApiFaltaClasif[];
   h25_proc_inv?: ApiProcInv[];
   h25_res_sanc?: ApiResolucion[];
+};
+
+type ApiResponse = ApiTablas & {
+  // Estructura de la API real
+  source?: 'api' | 'mock';
+  isMock?: boolean;
+  upstream?: UpstreamMetadata;
+  nombreEquipo?: string;
+  datosTablas?: ApiTablas;
+  sameEnvelopeTables?: ApiTablas;
 };
 
 export default function TrackingSection() {
@@ -155,8 +150,15 @@ export default function TrackingSection() {
       const tablas: any = raw.upstream?.tableSources
         ? raw
         : ((raw as any).datosTablas ?? raw);
-      const delMismoSobre = (tabla: string) =>
-        isSameEnvelope(raw.upstream, tabla) ? tablas[tabla] : undefined;
+      const delMismoSobre = <K extends keyof ApiTablas,>(
+        tabla: K,
+      ): ApiTablas[K] | undefined =>
+        selectSameEnvelopeTable<ApiTablas[K]>(
+          raw.upstream,
+          tabla,
+          tablas[tabla],
+          raw.sameEnvelopeTables?.[tabla],
+        );
 
       const basicosList: ApiDenunciaBasica[] = tablas.h25_denuncias_bas ?? [];
       // Un folio coincidente no basta para unir snapshots distintos.
@@ -359,7 +361,7 @@ export default function TrackingSection() {
                   {upstreamCodes.includes('MIXED_ENVELOPES') && (
                     <p>
                       <strong>Aviso:</strong> hay datos relacionados de otro envelope
-                      (MIXED_ENVELOPES); no se usan para completar este resultado.
+                      (MIXED_ENVELOPES); solo se usan los del mismo sobre que la denuncia.
                     </p>
                   )}
                   {!upstreamCodes.some((code) =>

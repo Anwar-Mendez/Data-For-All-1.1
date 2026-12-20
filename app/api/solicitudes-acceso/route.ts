@@ -9,14 +9,17 @@
 //
 // Nunca se guarda una contraseña: el formulario no la recoge.
 
+import { createReadStream } from "node:fs";
 import { mkdir, open, readdir, rename, stat } from "node:fs/promises";
 import path from "node:path";
+import { createInterface } from "node:readline";
 
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { hasSameOriginIntent } from "@/lib/request-origin";
 import { BodyTooLargeError, readJsonBody } from "@/lib/request-body";
+import { writeAll } from "@/lib/write-all";
 import {
   pruneRateLimitBuckets,
   rateLimit,
@@ -31,6 +34,13 @@ const solicitudSchema = z.object({
   message: z.string().trim().max(1000).optional().default(""),
 });
 
+// UUID v4 con variante RFC 4122: nil u otros UUID conocidos no sirven como secreto.
+const idempotencyKeySchema = z
+  .string()
+  .regex(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+  );
+
 /** Tope para el JSON completo; sobra para los máximos del esquema y su escapado. */
 const MAX_REQUEST_BODY_BYTES = 16 * 1024;
 
@@ -39,6 +49,8 @@ const MAX_REQUEST_BODY_BYTES = 16 * 1024;
 // fallaría con ENOENT en todas las solicitudes.
 const DATA_DIR = process.env.DFA_DATA_DIR?.trim() || path.join(process.cwd(), ".data");
 const STORE_FILE = path.join(DATA_DIR, "solicitudes-acceso.jsonl");
+// Es un volumen de datos en runtime, no código que deba incluirse en el build;
+// por eso las lecturas dinámicas llevan `turbopackIgnore` más abajo.
 
 /** Al llegar a este tamaño el almacén activo se archiva y se empieza uno nuevo. */
 const MAX_STORE_BYTES = 5 * 1024 * 1024;
@@ -49,8 +61,20 @@ const MAX_STORE_BYTES = 5 * 1024 * 1024;
  */
 const MAX_TOTAL_BYTES = 50 * 1024 * 1024;
 
-/** Error tipado para distinguir la cuota alcanzada de un fallo de escritura. */
+/** Errores tipados para no convertir un conflicto en un fallo genérico. */
 class CuotaAlcanzadaError extends Error {}
+class ConflictoIdempotenciaError extends Error {}
+
+interface RegistroSolicitud {
+  requestId: string;
+  receivedAt: string;
+  name: string;
+  email: string;
+  message: string;
+  status: "pendiente";
+  /** Ausente en clientes antiguos; no se exige para conservar compatibilidad. */
+  idempotencyKey: string | null;
+}
 
 /**
  * Vercel monta un sistema de archivos efímero: la escritura funciona y se
@@ -81,34 +105,136 @@ function enCola<T>(tarea: () => Promise<T>): Promise<T> {
   return ejecucion;
 }
 
-async function tamanoActual(): Promise<number> {
+/** Inspecciona el activo sin crearlo ni modificarlo antes de aceptar la escritura. */
+async function inspeccionarActivo(): Promise<{
+  tamano: number;
+  lineaParcial: boolean;
+}> {
+  const handle = await open(STORE_FILE, "r").catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    throw error;
+  });
+  if (!handle) return { tamano: 0, lineaParcial: false };
+
   try {
-    const info = await stat(STORE_FILE);
-    return info.size;
-  } catch {
-    return 0; // todavía no existe
+    const info = await handle.stat();
+    if (info.size === 0) return { tamano: 0, lineaParcial: false };
+
+    const ultimo = Buffer.alloc(1);
+    await handle.read(ultimo, 0, 1, info.size - 1);
+    return { tamano: info.size, lineaParcial: ultimo[0] !== 0x0a };
+  } finally {
+    await handle.close();
   }
+}
+
+function esArchivoAlmacen(nombre: string): boolean {
+  return nombre.startsWith("solicitudes-acceso") && nombre.endsWith(".jsonl");
 }
 
 /** Suma del archivo activo y de todos los archivados del directorio. */
 async function totalAlmacenado(): Promise<number> {
   let entradas: string[];
   try {
-    entradas = await readdir(DATA_DIR);
-  } catch {
-    return 0;
+    entradas = await readdir(/*turbopackIgnore: true*/ DATA_DIR);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return 0;
+    throw error;
   }
 
   let total = 0;
   for (const nombre of entradas) {
-    if (!nombre.startsWith("solicitudes-acceso") || !nombre.endsWith(".jsonl")) continue;
+    if (!esArchivoAlmacen(nombre)) continue;
     try {
-      total += (await stat(path.join(DATA_DIR, nombre))).size;
-    } catch {
-      // El archivo pudo desaparecer entre el listado y el stat.
+      total += (await stat(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ DATA_DIR, nombre))).size;
+    } catch (error) {
+      // Solo se tolera que el archivo desapareciera entre readdir y stat.
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") continue;
+      throw error;
     }
   }
   return total;
+}
+
+function esObjetoRegistro(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function mismoContenido(
+  existente: Record<string, unknown>,
+  candidato: RegistroSolicitud,
+): boolean {
+  return (
+    existente.name === candidato.name &&
+    existente.email === candidato.email &&
+    existente.message === candidato.message
+  );
+}
+
+/** Busca una clave en un JSONL sin bufferizar el archivo completo. */
+async function buscarEnArchivo(
+  archivo: string,
+  candidato: RegistroSolicitud,
+): Promise<string | null> {
+  const input = createReadStream(archivo, { encoding: "utf8" });
+  const lineas = createInterface({ input, crlfDelay: Infinity });
+
+  try {
+    for await (const linea of lineas) {
+      if (!linea.trim()) continue;
+
+      let existente: unknown;
+      try {
+        existente = JSON.parse(linea);
+      } catch {
+        // Una cola parcial de una caída anterior no invalida los demás registros.
+        continue;
+      }
+      if (
+        !esObjetoRegistro(existente) ||
+        existente.idempotencyKey !== candidato.idempotencyKey
+      ) {
+        continue;
+      }
+      if (!mismoContenido(existente, candidato)) {
+        throw new ConflictoIdempotenciaError(
+          "la clave de reintento ya se usó con otros datos",
+        );
+      }
+      if (typeof existente.requestId !== "string" || !existente.requestId) {
+        throw new Error("registro idempotente sin un folio válido");
+      }
+      return existente.requestId;
+    }
+    return null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    throw error;
+  } finally {
+    lineas.close();
+    input.destroy();
+  }
+}
+
+/** La búsqueda se hace dentro de la cola para que dos reintentos no se pisen. */
+async function buscarReintento(
+  candidato: RegistroSolicitud,
+): Promise<string | null> {
+  if (!candidato.idempotencyKey) return null;
+
+  let entradas: string[];
+  try {
+    entradas = await readdir(/*turbopackIgnore: true*/ DATA_DIR);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    throw error;
+  }
+
+  for (const nombre of entradas.filter(esArchivoAlmacen)) {
+    const folio = await buscarEnArchivo(path.join(/*turbopackIgnore: true*/ DATA_DIR, nombre), candidato);
+    if (folio !== null) return folio;
+  }
+  return null;
 }
 
 /** Aparta el archivo lleno con un nombre con fecha; nunca borra registros. */
@@ -129,22 +255,36 @@ async function archivar(): Promise<void> {
 /**
  * Persiste el registro.
  *
- * - La escritura se hace en un único `write` sobre un descriptor abierto en
- *   modo append (O_APPEND), de modo que el registro llega completo.
+ * - El registro se añade con un único `write` sobre un descriptor en modo
+ *   append (O_APPEND). Tanto ese `write` como el de reparación comprueban que
+ *   se escribieron todos los bytes.
  * - Si el archivo quedó con una línea a medias por una caída anterior, se
  *   cierra con "\n" antes de añadir: no se trunca ni se destruye evidencia.
  * - `sync()` garantiza que el dato esté en disco antes de responder.
  */
-async function persistir(registro: unknown): Promise<void> {
+async function persistir(registro: RegistroSolicitud): Promise<string> {
   await mkdir(DATA_DIR, { recursive: true, mode: 0o700 });
 
-  if ((await totalAlmacenado()) >= MAX_TOTAL_BYTES) {
+  // Un reintento de un registro ya sincronizado se resuelve antes de cuota o
+  // append: ni siquiera con el volumen lleno se debe perder su folio original.
+  const folioExistente = await buscarReintento(registro);
+  if (folioExistente !== null) return folioExistente;
+
+  // El mismo buffer se mide para la cuota y se escribe después: no puede haber
+  // diferencias entre los bytes reservados y los bytes persistidos.
+  const linea = Buffer.from(`${JSON.stringify(registro)}\n`, "utf8");
+  const activo = await inspeccionarActivo();
+  const rotar = activo.tamano >= MAX_STORE_BYTES;
+  // Si se rota, el activo nuevo está vacío y no necesita reparación. En caso
+  // contrario se reserva el salto de línea que se escribirá antes del registro.
+  const reparacionBytes = !rotar && activo.lineaParcial ? 1 : 0;
+  const total = await totalAlmacenado();
+
+  if (total + linea.byteLength + reparacionBytes > MAX_TOTAL_BYTES) {
     throw new CuotaAlcanzadaError("cuota total del almacén alcanzada");
   }
 
-  if ((await tamanoActual()) > MAX_STORE_BYTES) {
-    await archivar();
-  }
+  if (rotar) await archivar();
 
   // "a+": append para escritura y lectura, necesaria para comprobar si la
   // última línea quedó abierta. Con "a" (solo escritura) read() da EBADF.
@@ -173,26 +313,19 @@ async function persistir(registro: unknown): Promise<void> {
         console.warn(
           "[solicitudes-acceso] El almacén no terminaba en salto de línea; se cierra la línea parcial.",
         );
-        await handle.write("\n");
+        await writeAll(handle, Buffer.from("\n", "utf8"), "reparación de línea");
       }
     }
 
-    // Se codifica una sola vez y se comprueba que se escribieron todos los
-    // bytes: un write corto sin excepción dejaría un registro incompleto y aun
-    // así se confirmaría el folio. El byteLength es del buffer, no del string.
-    const linea = Buffer.from(`${JSON.stringify(registro)}\n`, "utf8");
-    const { bytesWritten } = await handle.write(linea);
-
-    if (bytesWritten !== linea.byteLength) {
-      throw new Error(
-        `escritura incompleta: ${bytesWritten} de ${linea.byteLength} bytes`,
-      );
-    }
+    // También aquí se exigen todos los bytes; un write corto no se confirma.
+    await writeAll(handle, linea, "escritura");
 
     await handle.sync();
   } finally {
     await handle.close();
   }
+
+  return registro.requestId;
 }
 
 export async function POST(request: Request) {
@@ -215,6 +348,19 @@ export async function POST(request: Request) {
       { status: 503 },
     );
   }
+
+  const idempotencyKeyHeader = request.headers.get("idempotency-key")?.trim() ?? "";
+  if (
+    idempotencyKeyHeader &&
+    !idempotencyKeySchema.safeParse(idempotencyKeyHeader).success
+  ) {
+    return NextResponse.json(
+      { error: "La clave de reintento no es válida." },
+      { status: 400 },
+    );
+  }
+  // La representación hexadecimal de un UUID no distingue mayúsculas.
+  const idempotencyKey = idempotencyKeyHeader.toLowerCase();
 
   let payload: unknown;
   try {
@@ -250,23 +396,35 @@ export async function POST(request: Request) {
     );
   }
 
-  const requestId = `SOL-${Date.now().toString(36).toUpperCase()}-${Math.random()
+  const folioCandidato = `SOL-${Date.now().toString(36).toUpperCase()}-${Math.random()
     .toString(36)
     .slice(2, 6)
     .toUpperCase()}`;
 
-  const record = {
-    requestId,
+  const record: RegistroSolicitud = {
+    requestId: folioCandidato,
     receivedAt: new Date().toISOString(),
     name: parsed.data.name,
     email: parsed.data.email,
     message: parsed.data.message,
-    status: "pendiente" as const,
+    status: "pendiente",
+    idempotencyKey: idempotencyKey || null,
   };
 
   try {
-    await enCola(() => persistir(record));
+    const requestId = await enCola(() => persistir(record));
+    return NextResponse.json({ ok: true, requestId }, { status: 201 });
   } catch (error) {
+    if (error instanceof ConflictoIdempotenciaError) {
+      return NextResponse.json(
+        {
+          error:
+            "La clave de reintento ya está asociada a otros datos. Revisa el formulario.",
+        },
+        { status: 409 },
+      );
+    }
+
     if (error instanceof CuotaAlcanzadaError) {
       console.error(
         "[solicitudes-acceso] Cuota total del almacén alcanzada; se requiere archivar o mover registros fuera del volumen.",
@@ -292,6 +450,4 @@ export async function POST(request: Request) {
       { status: 500 },
     );
   }
-
-  return NextResponse.json({ ok: true, requestId }, { status: 201 });
 }

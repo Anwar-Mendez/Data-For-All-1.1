@@ -9,7 +9,7 @@ import { Card } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import {
   getUpstreamCodes,
-  isSameEnvelope,
+  selectSameEnvelopeTable,
   type UpstreamMetadata,
 } from "@/lib/nucleo-provenance"
 
@@ -124,6 +124,7 @@ async function obtenerDatosDesdeApi(): Promise<ApiResponse> {
 
   const raw = (await res.json()) as ApiResponse & {
     datosTablas?: Record<string, unknown>;
+    sameEnvelopeTables?: Record<string, unknown>;
   };
 
   // El gateway normaliza las tablas en la raíz; se acepta también el sobre
@@ -133,7 +134,12 @@ async function obtenerDatosDesdeApi(): Promise<ApiResponse> {
     ? raw
     : (raw.datosTablas ?? raw)) as Record<string, unknown>;
   const valorDelMismoSobre = (tabla: string) =>
-    isSameEnvelope(raw.upstream, tabla) ? tablas[tabla] : undefined;
+    selectSameEnvelopeTable(
+      raw.upstream,
+      tabla,
+      tablas[tabla],
+      raw.sameEnvelopeTables?.[tabla],
+    );
 
   // No se enriquece una denuncia con una tabla de otro envelope: un folio
   // coincidente no demuestra que ambos snapshots describen el mismo caso.
@@ -370,8 +376,8 @@ export default function AdminPage() {
                       {upstreamCodes.includes("MIXED_ENVELOPES") && (
                         <p>
                           <strong>Aviso: tablas de otro origen</strong> (MIXED_ENVELOPES):
-                          hay tablas relacionadas en un envelope distinto; no se usan para
-                          atribuir clasificaciones o resoluciones a estas denuncias.
+                          hay tablas relacionadas en envelopes distintos; solo se usan las
+                          del mismo sobre que las denuncias.
                         </p>
                       )}
                       {!upstreamCodes.some((code) =>

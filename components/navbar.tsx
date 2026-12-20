@@ -5,6 +5,7 @@ import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
+import { lookupSession } from "@/lib/session-client";
 
 const navLinks = [
   {
@@ -25,10 +26,15 @@ const navLinks = [
   },
 ];
 
+type SessionStatus = "loading" | "authenticated" | "anonymous" | "error";
+
 export default function Navbar() {
   const pathname = usePathname();
   const router = useRouter();
-  const [isLoggedIn, setIsLoggedIn] = useState(false);
+  const [sessionStatus, setSessionStatus] = useState<SessionStatus>("loading");
+  const [sessionRetry, setSessionRetry] = useState(0);
+  const isLoggedIn = sessionStatus === "authenticated";
+  const sessionLookupFailed = sessionStatus === "error";
 
   // NUEVO: estado para el menú móvil
   const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -41,12 +47,14 @@ export default function Navbar() {
 
     async function loadSession() {
       try {
-        const res = await fetch("/api/auth/session", { cache: "no-store" });
-        if (!res.ok) return;
-        const data = (await res.json()) as { authenticated?: boolean };
-        if (!cancelled) setIsLoggedIn(Boolean(data.authenticated));
+        const authenticated = await lookupSession();
+        if (!cancelled) {
+          setSessionStatus(authenticated ? "authenticated" : "anonymous");
+        }
       } catch {
-        if (!cancelled) setIsLoggedIn(false);
+        // La cookie puede seguir siendo válida: no confirmar un signed-out
+        // cuando lo que falló fue la consulta.
+        if (!cancelled) setSessionStatus("error");
       }
     }
 
@@ -55,7 +63,7 @@ export default function Navbar() {
     return () => {
       cancelled = true;
     };
-  }, [pathname]);
+  }, [pathname, sessionRetry]);
 
   const handleLogout = async () => {
     setLogoutError(false);
@@ -75,10 +83,15 @@ export default function Navbar() {
       return;
     }
 
-    setIsLoggedIn(false);
+    setSessionStatus("anonymous");
     setIsMenuOpen(false);
     router.push("/");
     router.refresh();
+  };
+
+  const retrySessionLookup = () => {
+    setSessionStatus("loading");
+    setSessionRetry((value) => value + 1);
   };
 
   const toggleMenu = () => setIsMenuOpen((prev) => !prev);
@@ -236,6 +249,25 @@ export default function Navbar() {
               </button>
             )}
           </div>
+        </div>
+      )}
+
+      {sessionLookupFailed && (
+        <div
+          role="alert"
+          className="bg-amber-50 border-t border-amber-200 text-amber-900 text-sm text-center py-2 px-4 flex flex-col sm:flex-row items-center justify-center gap-2"
+        >
+          <p>
+            No se pudo comprobar el estado de la sesión. Si ya habías iniciado
+            sesión, la cookie puede seguir activa.
+          </p>
+          <button
+            type="button"
+            onClick={retrySessionLookup}
+            className="px-3 py-1 rounded-full border border-amber-500 font-semibold hover:bg-amber-100 transition"
+          >
+            Reintentar
+          </button>
         </div>
       )}
 

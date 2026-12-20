@@ -1,9 +1,10 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import Link from 'next/link';
 import Navbar from '@/components/navbar';
 import Footer from '@/components/footer';
+import { createIdempotencyKey } from '@/lib/idempotency-key';
 
 /**
  * Solicitud de acceso al panel.
@@ -19,6 +20,9 @@ export default function SignupPage() {
     email: '',
     message: '',
   });
+  // La misma intención conserva su clave tras un error; editar los datos o
+  // completar el envío la descarta para no reutilizarla en otra solicitud.
+  const idempotencyKeyRef = useRef<string | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   // Se guarda el folio junto con el correo que realmente se envió: si el
@@ -33,6 +37,7 @@ export default function SignupPage() {
     e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>
   ) => {
     const { name, value } = e.target;
+    idempotencyKeyRef.current = null;
     setFormData(prev => ({ ...prev, [name]: value }));
   };
 
@@ -42,10 +47,17 @@ export default function SignupPage() {
     setLoading(true);
 
     try {
+      const submission = formData;
+      const idempotencyKey = idempotencyKeyRef.current ?? createIdempotencyKey();
+      idempotencyKeyRef.current = idempotencyKey;
+
       const res = await fetch('/api/solicitudes-acceso', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData),
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': idempotencyKey,
+        },
+        body: JSON.stringify(submission),
       });
 
       const data = (await res.json().catch(() => ({}))) as {
@@ -59,9 +71,10 @@ export default function SignupPage() {
         return;
       }
 
-      setConfirmation({ requestId: data.requestId, email: formData.email.trim() });
+      setConfirmation({ requestId: data.requestId, email: submission.email.trim() });
+      idempotencyKeyRef.current = null;
     } catch {
-      setError('No pudimos conectar con el servidor. Intenta de nuevo.');
+      setError('No pudimos preparar o conectar con el servidor. Intenta de nuevo.');
     } finally {
       setLoading(false);
     }

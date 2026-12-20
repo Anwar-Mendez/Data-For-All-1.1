@@ -198,16 +198,24 @@ export async function GET() {
     return mockResponse("INVALID_SHAPE", response.status);
   }
 
-  const { tablas, tablasInvalidas, tablasEnConflicto } = resultado;
+  const {
+    tablas,
+    tablasInvalidas,
+    tablasEnConflicto,
+    origenTablas,
+    tablasDeOtroSobre,
+  } = resultado;
   // Respuesta parcial: se entregan las tablas válidas y se informa cuáles
-  // faltan, en lugar de sustituir todo por ejemplos.
+  // faltan, en lugar de sustituir todo por ejemplos. Los avisos no se pisan:
+  // `code` conserva el primero por compatibilidad y `codes` los contiene todos.
   const parcial = tablasInvalidas.length > 0;
   const conConflicto = tablasEnConflicto.length > 0;
-  const codigoAviso = parcial
-    ? "PARTIAL_TABLES"
-    : conConflicto
-      ? "CONFLICTING_TABLES"
-      : undefined;
+  const conMezcla = tablasDeOtroSobre.length > 0;
+  const codigosAviso: string[] = [];
+  if (parcial) codigosAviso.push("PARTIAL_TABLES");
+  if (conConflicto) codigosAviso.push("CONFLICTING_TABLES");
+  if (conMezcla) codigosAviso.push("MIXED_ENVELOPES");
+  const codigoAviso = codigosAviso[0];
 
   if (parcial) {
     console.warn(
@@ -219,6 +227,11 @@ export async function GET() {
       `[api/denuncias] La raíz y datosTablas discrepan en: ${tablasEnConflicto.join(", ")}; se usa la raíz.`,
     );
   }
+  if (conMezcla) {
+    console.warn(
+      `[api/denuncias] Tablas de otro envelope; no se deben unir a las denuncias: ${tablasDeOtroSobre.join(", ")}.`,
+    );
+  }
 
   // La serialización también forma parte del límite de recuperación: un payload
   // validado pero patológico puede desbordar la pila al serializar y debe caer
@@ -228,15 +241,16 @@ export async function GET() {
       {
         source: "api" as const,
         isMock: false,
-        upstream: codigoAviso
-          ? {
-              ok: false,
-              code: codigoAviso,
-              httpStatus: response.status,
-              invalidTables: tablasInvalidas,
-              conflictingTables: tablasEnConflicto,
-            }
-          : { ok: true, code: undefined, httpStatus: response.status },
+        upstream: {
+          ok: codigosAviso.length === 0,
+          code: codigoAviso,
+          codes: codigosAviso,
+          httpStatus: response.status,
+          invalidTables: tablasInvalidas,
+          conflictingTables: tablasEnConflicto,
+          tableSources: origenTablas,
+          mixedEnvelopeTables: tablasDeOtroSobre,
+        },
         ...tablas,
       },
       {
@@ -244,7 +258,9 @@ export async function GET() {
         headers: {
           ...NO_STORE_HEADERS,
           "X-Data-Source": "api",
-          ...(codigoAviso ? { "X-Data-Warning": codigoAviso } : {}),
+          ...(codigosAviso.length > 0
+            ? { "X-Data-Warning": codigosAviso.join(",") }
+            : {}),
         },
       },
     );

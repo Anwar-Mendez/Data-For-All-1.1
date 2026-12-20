@@ -112,6 +112,10 @@ Cómo se guarda esa solicitud:
   este archivo vive en un solo host y no sobrevive a un rollback del proyecto.
 - Con varias instancias, cada una tiene su propio archivo: no hay coordinación
   entre réplicas.
+- El cuerpo se lee con un tope de **16 KiB en bytes** antes de parsear JSON. Se
+  rechaza con 413 tanto si `Content-Length` ya lo delata como si un stream
+  chunked lo supera sin declarar longitud; el límite no se basa solo en la
+  cabecera.
 - El cupo de admisiones (3 por hora e identidad) se cobra **después** de validar
   la solicitud, así que envíos malformados no agotan el presupuesto de otros.
   Sin una identidad de cliente fiable (`TRUST_PROXY_HEADERS=1` detrás de un
@@ -138,15 +142,22 @@ proxy.ts             protección de /admin (antes middleware.ts)
 aprovechables:
 
 - Valida **por tabla**, no por payload completo. Si una tabla conocida viene
-  malformada, se omite y se informa en `upstream.invalidTables`; las demás se
-  entregan. La respuesta lleva `upstream.code: "PARTIAL_TABLES"` y la cabecera
-  `X-Data-Warning`, y la interfaz muestra un aviso de respuesta incompleta.
+  malformada y ningún candidato aporta una versión válida, se omite y se informa
+  en `upstream.invalidTables`; las demás se entregan. La respuesta lleva
+  `upstream.code: "PARTIAL_TABLES"` y la cabecera `X-Data-Warning`, y la interfaz
+  muestra un aviso de respuesta incompleta. Si coinciden varios avisos,
+  `upstream.codes` los conserva todos.
 - Solo si **ninguna** tabla conocida es válida devuelve ejemplos marcados
   (`isMock: true`, `INVALID_SHAPE`).
 - Si una tabla aparece en la raíz y en `datosTablas`, gana la de la **raíz** si
-  es válida; si la raíz no la trae o no es válida, se usa la del sobre. Así ni
-  una raíz vacía tapa registros reales ni un sobre más poblado sustituye las
-  filas de la raíz.
+  es válida; si la raíz no la trae o no es válida, se usa la del sobre. Una raíz
+  vacía es una tabla válida: **sí prevalece** sobre las filas del sobre; solo una
+  raíz ausente o inválida permite usar el sobre. Las discrepancias se marcan como
+  `CONFLICTING_TABLES`.
+- Cada tabla conserva su procedencia en `upstream.tableSources` (`root` o
+  `nested`). Si una tabla relacionada procede del otro envelope, se señaliza con
+  `MIXED_ENVELOPES` y las vistas no la unen a las denuncias: un folio coincidente
+  no demuestra que ambos snapshots describan el mismo caso.
 - El endpoint se valida antes de enviar credenciales: se exige `https://` y no
   se siguen redirecciones (`redirect: "error"`), porque un 307/308 reenviaría el
   cuerpo con correo y contraseña.

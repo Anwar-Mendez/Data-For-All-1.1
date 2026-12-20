@@ -16,6 +16,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { hasSameOriginIntent } from "@/lib/request-origin";
+import { BodyTooLargeError, readJsonBody } from "@/lib/request-body";
 import {
   pruneRateLimitBuckets,
   rateLimit,
@@ -29,6 +30,9 @@ const solicitudSchema = z.object({
   email: z.string().trim().email().max(320),
   message: z.string().trim().max(1000).optional().default(""),
 });
+
+/** Tope para el JSON completo; sobra para los máximos del esquema y su escapado. */
+const MAX_REQUEST_BODY_BYTES = 16 * 1024;
 
 // `DFA_DATA_DIR=` vacío (como aparece en .env.example) debe significar "usa el
 // valor por defecto": con `??` se conservaría la cadena vacía y `mkdir("")`
@@ -214,8 +218,15 @@ export async function POST(request: Request) {
 
   let payload: unknown;
   try {
-    payload = await request.json();
-  } catch {
+    // El tope se aplica antes de parsear y antes de cobrar el cupo de admisión.
+    payload = await readJsonBody(request, MAX_REQUEST_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BodyTooLargeError) {
+      return NextResponse.json(
+        { error: "Solicitud demasiado grande." },
+        { status: 413 },
+      );
+    }
     return NextResponse.json({ error: "Solicitud inválida." }, { status: 400 });
   }
 

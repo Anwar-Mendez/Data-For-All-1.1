@@ -2,6 +2,11 @@
 
 import { useState } from 'react';
 import PetitionResult from './petition-result';
+import {
+  getUpstreamCodes,
+  isSameEnvelope,
+  type UpstreamMetadata,
+} from '@/lib/nucleo-provenance';
 
 type ApiDenunciaBasica = {
   folio_id: number;
@@ -52,7 +57,7 @@ type ApiResponse = {
   // Estructura de la API real
   source?: 'api' | 'mock';
   isMock?: boolean;
-  upstream?: { ok?: boolean; code?: string; httpStatus?: number | null };
+  upstream?: UpstreamMetadata;
   nombreEquipo?: string;
   datosTablas?: {
     h25_denuncias_bas?: ApiDenunciaBasica[];
@@ -79,7 +84,9 @@ export default function TrackingSection() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [dataSource, setDataSource] = useState<'api' | 'mock' | null>(null);
-  const [upstreamCode, setUpstreamCode] = useState<string | null>(null);
+  const [upstream, setUpstream] = useState<UpstreamMetadata | null>(null);
+  const upstreamCode = upstream?.code ?? null;
+  const upstreamCodes = getUpstreamCodes(upstream);
 
   // Guarda últimos folios consultados en este navegador
   const saveFolioLocally = (folioNumber: number) => {
@@ -111,7 +118,7 @@ export default function TrackingSection() {
     setError(null);
     setPetition(null);
     setDataSource(null);
-    setUpstreamCode(null);
+    setUpstream(null);
 
     if (!folioClean) {
       setError('Ingresa un folio para poder buscar tu denuncia.');
@@ -141,19 +148,24 @@ export default function TrackingSection() {
       // El endpoint marca explícitamente cuándo sirve datos de ejemplo y por qué.
       const source = raw.isMock === true || raw.source !== 'api' ? 'mock' : 'api';
       setDataSource(source);
-      setUpstreamCode(raw.upstream?.code ?? null);
+      setUpstream(raw.upstream ?? null);
 
-      // 👉 AQUÍ estaba el problema:
-      // cuando viene de la API real, las tablas están en raw.datosTablas
-      const tablas: any = (raw as any).datosTablas ?? raw;
+      // El gateway normaliza en la raíz; el sobre anidado se acepta para
+      // respuestas antiguas. Con procedencia, tabla y metadatos van juntos.
+      const tablas: any = raw.upstream?.tableSources
+        ? raw
+        : ((raw as any).datosTablas ?? raw);
+      const delMismoSobre = (tabla: string) =>
+        isSameEnvelope(raw.upstream, tabla) ? tablas[tabla] : undefined;
 
       const basicosList: ApiDenunciaBasica[] = tablas.h25_denuncias_bas ?? [];
+      // Un folio coincidente no basta para unir snapshots distintos.
       const spList: ApiServidorPublico[] =
-        tablas.h25_sp ?? tablas.h25_datos_sp ?? [];
-      const denuncianteList: ApiDenunciante[] = tablas.h25_denunc_anon ?? [];
-      const faltaList: ApiFaltaClasif[] = tablas.h25_falta_clasif ?? [];
-      const procList: ApiProcInv[] = tablas.h25_proc_inv ?? [];
-      const resolList: ApiResolucion[] = tablas.h25_res_sanc ?? [];
+        delMismoSobre('h25_sp') ?? delMismoSobre('h25_datos_sp') ?? [];
+      const denuncianteList: ApiDenunciante[] = delMismoSobre('h25_denunc_anon') ?? [];
+      const faltaList: ApiFaltaClasif[] = delMismoSobre('h25_falta_clasif') ?? [];
+      const procList: ApiProcInv[] = delMismoSobre('h25_proc_inv') ?? [];
+      const resolList: ApiResolucion[] = delMismoSobre('h25_res_sanc') ?? [];
 
       // Buscar la denuncia por folio
       const basicos = basicosList.find((d) => d.folio_id === folioNumber);
@@ -313,10 +325,10 @@ export default function TrackingSection() {
           </form>
 
           {dataSource && (
-            <p
+            <div
               role="status"
               className={
-                dataSource === 'api' && !upstreamCode
+                dataSource === 'api' && upstreamCodes.length === 0
                   ? 'mt-3 text-xs text-[#6B7280]'
                   : 'mt-3 text-xs bg-amber-50 border border-amber-200 text-amber-900 px-3 py-2 rounded'
               }
@@ -328,16 +340,40 @@ export default function TrackingSection() {
                   este resultado muestra <strong>datos de ejemplo</strong>. No
                   corresponde a una denuncia real.
                 </>
-              ) : upstreamCode ? (
-                <>
-                  <strong>Aviso:</strong> respuesta incompleta del sistema
-                  institucional{upstreamCode ? ` (${upstreamCode})` : ''}: faltan
-                  algunas tablas y este resultado puede estar incompleto.
-                </>
+              ) : upstreamCodes.length > 0 ? (
+                <div className="space-y-1">
+                  {upstreamCodes.includes('PARTIAL_TABLES') && (
+                    <p>
+                      <strong>Aviso:</strong> respuesta incompleta del sistema
+                      institucional (PARTIAL_TABLES): faltan algunas tablas y este
+                      resultado puede estar incompleto.
+                    </p>
+                  )}
+                  {upstreamCodes.includes('CONFLICTING_TABLES') && (
+                    <p>
+                      <strong>Aviso:</strong> se encontraron tablas válidas con
+                      contenido distinto (CONFLICTING_TABLES); se seleccionaron los
+                      datos de la tabla de la raíz.
+                    </p>
+                  )}
+                  {upstreamCodes.includes('MIXED_ENVELOPES') && (
+                    <p>
+                      <strong>Aviso:</strong> hay datos relacionados de otro envelope
+                      (MIXED_ENVELOPES); no se usan para completar este resultado.
+                    </p>
+                  )}
+                  {!upstreamCodes.some((code) =>
+                    ['PARTIAL_TABLES', 'CONFLICTING_TABLES', 'MIXED_ENVELOPES'].includes(code),
+                  ) && (
+                    <p>
+                      <strong>Aviso:</strong> respuesta con advertencias ({upstreamCodes.join(', ')}).
+                    </p>
+                  )}
+                </div>
               ) : (
                 <>Resultado obtenido del sistema institucional.</>
               )}
-            </p>
+            </div>
           )}
 
           {error && (

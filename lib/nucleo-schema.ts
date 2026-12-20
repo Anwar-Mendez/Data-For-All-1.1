@@ -18,6 +18,8 @@
 
 import { z } from "zod";
 
+import type { TableSource } from "@/lib/nucleo-provenance";
+
 const servidorPublicoSchema = z
   .object({
     id_sp: z.number(),
@@ -32,7 +34,13 @@ const denunciaBasicaSchema = z
   .object({
     folio_id: z.number(),
     fecha_emision: z.string(),
-    razon_justificacion: z.string(),
+    // Petitions solo necesita folio, fecha y estado. Una justificación
+    // ausente no debe borrar una denuncia aprovechable; las vistas que sí la
+    // muestran reciben una cadena vacía normalizada.
+    razon_justificacion: z
+      .string()
+      .nullish()
+      .transform((value) => value ?? ""),
     estado_denuncia: z.string(),
   });
 
@@ -110,9 +118,21 @@ export interface NucleoTablasResultado {
    * bueno: ocultarlo sería peor que mostrarlo.
    */
   tablasEnConflicto: string[];
+  /** Origen del valor seleccionado para cada tabla normalizada. */
+  origenTablas: Partial<Record<TablaConocida, TableSource>>;
+  /**
+   * Tablas relacionadas cuyo origen difiere del de `h25_denuncias_bas`.
+   * Se entregan para no perder datos, pero las vistas no deben unirlas a las
+   * denuncias del otro envelope.
+   */
+  tablasDeOtroSobre: string[];
 }
 
-type TablaConocida = (typeof TABLAS_CONOCIDAS)[number];
+export type TablaConocida = (typeof TABLAS_CONOCIDAS)[number];
+
+const TABLAS_RELACIONADAS = TABLAS_CONOCIDAS.filter(
+  (tabla) => tabla !== "h25_denuncias_bas",
+);
 
 /**
  * Valida la respuesta y devuelve las tablas aprovechables.
@@ -136,36 +156,51 @@ type TablaConocida = (typeof TABLAS_CONOCIDAS)[number];
 export function parseNucleoTablas(payload: unknown): NucleoTablasResultado | null {
   if (!esObjeto(payload)) return null;
 
-  const candidatos: Record<string, unknown>[] = [payload];
-  if (esObjeto(payload.datosTablas)) candidatos.push(payload.datosTablas);
+  const candidatos: { origen: TableSource; valores: Record<string, unknown> }[] = [
+    { origen: "root", valores: payload },
+  ];
+  if (esObjeto(payload.datosTablas)) {
+    candidatos.push({ origen: "nested", valores: payload.datosTablas });
+  }
 
   const tablas: Record<string, unknown> = {};
   const tablasInvalidas = new Set<string>();
   const tablasEnConflicto = new Set<string>();
+  const origenTablas: Partial<Record<TablaConocida, TableSource>> = {};
   let validas = 0;
 
   for (const tabla of TABLAS_CONOCIDAS) {
-    const esquema = ESQUEMAS_POR_TABLA[tabla as TablaConocida];
-    let aceptado = false;
+    const esquema = ESQUEMAS_POR_TABLA[tabla];
+    const validos: { origen: TableSource; data: unknown }[] = [];
+    let algunInvalido = false;
 
-    // Se revisan TODOS los candidatos, no solo el primero: hace falta comparar
-    // los demás para detectar si discrepan con el valor aceptado.
+    // Primero se evalúan todos los candidatos. Así un candidato inválido no
+    // puede ensuciar el resultado cuando el otro ya proporciona una tabla válida.
     for (const candidato of candidatos) {
-      if (!(tabla in candidato)) continue;
+      if (!(tabla in candidato.valores)) continue;
 
-      const parsed = esquema.safeParse(candidato[tabla]);
+      const parsed = esquema.safeParse(candidato.valores[tabla]);
       if (!parsed.success) {
-        tablasInvalidas.add(tabla);
+        algunInvalido = true;
         continue;
       }
-      tablasInvalidas.delete(tabla);
+      validos.push({ origen: candidato.origen, data: parsed.data });
+    }
 
-      if (!aceptado) {
-        // El primer candidato válido gana; la raíz va primero.
-        tablas[tabla] = parsed.data;
-        aceptado = true;
-        validas += 1;
-      } else if (JSON.stringify(tablas[tabla]) !== JSON.stringify(parsed.data)) {
+    // Solo es inválida si ningún candidato proporciona una versión válida.
+    if (validos.length === 0) {
+      if (algunInvalido) tablasInvalidas.add(tabla);
+      continue;
+    }
+
+    // La raíz va primero: un array vacío también es un valor válido elegido.
+    const seleccionado = validos[0];
+    tablas[tabla] = seleccionado.data;
+    origenTablas[tabla] = seleccionado.origen;
+    validas += 1;
+
+    for (const otro of validos.slice(1)) {
+      if (JSON.stringify(seleccionado.data) !== JSON.stringify(otro.data)) {
         tablasEnConflicto.add(tabla);
       }
     }
@@ -173,9 +208,23 @@ export function parseNucleoTablas(payload: unknown): NucleoTablasResultado | nul
 
   if (validas === 0) return null;
 
+  // La procedencia se conserva aunque la tabla se entrega normalizada. Las
+  // vistas usan este dato para no atribuir una clasificación o resolución de
+  // un snapshot a una denuncia del otro.
+  const tablasDeOtroSobre = new Set<string>();
+  const origenDenuncias = origenTablas.h25_denuncias_bas;
+  if (origenDenuncias) {
+    for (const tabla of TABLAS_RELACIONADAS) {
+      const origen = origenTablas[tabla];
+      if (origen && origen !== origenDenuncias) tablasDeOtroSobre.add(tabla);
+    }
+  }
+
   return {
     tablas: tablas as NucleoTablas,
     tablasInvalidas: [...tablasInvalidas],
     tablasEnConflicto: [...tablasEnConflicto],
+    origenTablas,
+    tablasDeOtroSobre: [...tablasDeOtroSobre],
   };
 }

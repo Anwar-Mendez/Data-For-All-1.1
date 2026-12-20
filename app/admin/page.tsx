@@ -7,6 +7,11 @@ import Petitions from "@/components/admin/petitions"
 import Metrics from "@/components/admin/metrics"
 import { Card } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
+import {
+  getUpstreamCodes,
+  isSameEnvelope,
+  type UpstreamMetadata,
+} from "@/lib/nucleo-provenance"
 
 const RECENT_FOLIOS_KEY = "df4_recent_folios"
 
@@ -81,7 +86,7 @@ type H25Resolucion = {
 
 type ApiResponse = {
   isMock?: boolean
-  upstream?: { ok?: boolean; code?: string; httpStatus?: number | null }
+  upstream?: UpstreamMetadata
   h25_sp?: H25ServidorPublico[]
   h25_denunc_anon?: H25Denunciante[]
   h25_denuncias_bas?: H25DenunciaBasica[]
@@ -122,10 +127,19 @@ async function obtenerDatosDesdeApi(): Promise<ApiResponse> {
   };
 
   // El gateway normaliza las tablas en la raíz; se acepta también el sobre
-  // anidado por compatibilidad.
-  const tablas = (raw.datosTablas ?? raw) as Record<string, unknown>;
+  // anidado por compatibilidad. Si hay procedencia, las tablas y sus metadatos
+  // deben leerse del mismo nivel.
+  const tablas = (raw.upstream?.tableSources
+    ? raw
+    : (raw.datosTablas ?? raw)) as Record<string, unknown>;
+  const valorDelMismoSobre = (tabla: string) =>
+    isSameEnvelope(raw.upstream, tabla) ? tablas[tabla] : undefined;
 
-  const h25_sp = (tablas.h25_sp ?? tablas.h25_datos_sp ?? []) as H25ServidorPublico[];
+  // No se enriquece una denuncia con una tabla de otro envelope: un folio
+  // coincidente no demuestra que ambos snapshots describen el mismo caso.
+  const h25_sp = (valorDelMismoSobre("h25_sp") ??
+    valorDelMismoSobre("h25_datos_sp") ??
+    []) as H25ServidorPublico[];
 
   return {
     // La procedencia viaja junto a las tablas: sin estos campos el panel no
@@ -134,11 +148,11 @@ async function obtenerDatosDesdeApi(): Promise<ApiResponse> {
     isMock: raw.isMock === true,
     upstream: raw.upstream ?? { ok: raw.isMock !== true, code: undefined },
     h25_sp,
-    h25_denunc_anon: (tablas.h25_denunc_anon ?? []) as H25Denunciante[],
+    h25_denunc_anon: (valorDelMismoSobre("h25_denunc_anon") ?? []) as H25Denunciante[],
     h25_denuncias_bas: (tablas.h25_denuncias_bas ?? []) as H25DenunciaBasica[],
-    h25_falta_clasif: (tablas.h25_falta_clasif ?? []) as H25FaltaClasif[],
-    h25_proc_inv: (tablas.h25_proc_inv ?? []) as H25ProcesoInv[],
-    h25_res_sanc: (tablas.h25_res_sanc ?? []) as H25Resolucion[],
+    h25_falta_clasif: (valorDelMismoSobre("h25_falta_clasif") ?? []) as H25FaltaClasif[],
+    h25_proc_inv: (valorDelMismoSobre("h25_proc_inv") ?? []) as H25ProcesoInv[],
+    h25_res_sanc: (valorDelMismoSobre("h25_res_sanc") ?? []) as H25Resolucion[],
   };
 }
 
@@ -168,8 +182,10 @@ export default function AdminPage() {
   const [apiData, setApiData] = useState<ApiResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [upstreamCode, setUpstreamCode] = useState<string | null>(null)
+  const [upstream, setUpstream] = useState<UpstreamMetadata | null>(null)
   const [isMock, setIsMock] = useState(false)
+  const upstreamCode = upstream?.code ?? null
+  const upstreamCodes = getUpstreamCodes(upstream)
   // Folios guardados en localStorage (desde TrackingSection).
   // Se leen como almacén externo para no hacer setState dentro de un efecto.
   const recentFoliosRaw = useSyncExternalStore(
@@ -193,7 +209,7 @@ export default function AdminPage() {
         // Se marca el origen: si el gateway responde con ejemplos, el panel no
         // debe presentarlos como cifras institucionales.
         setIsMock(data.isMock === true)
-        setUpstreamCode(data.upstream?.code ?? null)
+        setUpstream(data.upstream ?? null)
       } catch (err) {
         console.error(err)
         setError("No se pudieron cargar los datos de la API. Se mostrará información limitada.")
@@ -324,7 +340,7 @@ export default function AdminPage() {
               {loading && <p className="text-sm text-secondary">Cargando datos de la API...</p>}
               {error && !loading && <p className="text-sm text-red-600">{error}</p>}
 
-              {(isMock || upstreamCode) && !loading && (
+              {(isMock || upstreamCodes.length > 0) && !loading && (
                 <div
                   role="status"
                   className="bg-amber-50 border border-amber-200 text-amber-900 px-4 py-3 rounded text-sm"
@@ -336,11 +352,37 @@ export default function AdminPage() {
                       expedientes de este panel son simulados.
                     </>
                   ) : (
-                    <>
-                      <strong>Aviso: respuesta incompleta</strong>
-                      {upstreamCode ? ` (${upstreamCode})` : ""}: faltan tablas del
-                      sistema institucional y algunas cifras pueden estar incompletas.
-                    </>
+                    <div className="space-y-1">
+                      {upstreamCodes.includes("PARTIAL_TABLES") && (
+                        <p>
+                          <strong>Aviso: respuesta incompleta</strong> (PARTIAL_TABLES):
+                          faltan tablas del sistema institucional y algunas cifras pueden
+                          estar incompletas.
+                        </p>
+                      )}
+                      {upstreamCodes.includes("CONFLICTING_TABLES") && (
+                        <p>
+                          <strong>Aviso: tablas en conflicto</strong> (CONFLICTING_TABLES):
+                          se encontraron tablas válidas con contenido distinto en la raíz y
+                          en datosTablas; se seleccionaron los datos de la tabla de la raíz.
+                        </p>
+                      )}
+                      {upstreamCodes.includes("MIXED_ENVELOPES") && (
+                        <p>
+                          <strong>Aviso: tablas de otro origen</strong> (MIXED_ENVELOPES):
+                          hay tablas relacionadas en un envelope distinto; no se usan para
+                          atribuir clasificaciones o resoluciones a estas denuncias.
+                        </p>
+                      )}
+                      {!upstreamCodes.some((code) =>
+                        ["PARTIAL_TABLES", "CONFLICTING_TABLES", "MIXED_ENVELOPES"].includes(code),
+                      ) && (
+                        <p>
+                          <strong>Aviso: respuesta con advertencias</strong> (
+                          {upstreamCodes.join(", ")}). Revisa la procedencia de los datos.
+                        </p>
+                      )}
+                    </div>
                   )}
                 </div>
               )}

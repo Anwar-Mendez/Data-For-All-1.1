@@ -10,11 +10,16 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  getUpstreamCodes,
+  isSameEnvelope,
+  type UpstreamMetadata,
+} from "@/lib/nucleo-provenance";
 
 type H25DenunciaBasica = {
   folio_id: number;
   fecha_emision: string;
-  razon_justificacion: string;
+  razon_justificacion?: string | null;
   estado_denuncia: string;
 };
 
@@ -27,7 +32,7 @@ type H25FaltaClasif = {
 
 type ApiResponse = {
   isMock?: boolean;
-  upstream?: { ok?: boolean; code?: string; httpStatus?: number | null };
+  upstream?: UpstreamMetadata;
   h25_denuncias_bas?: H25DenunciaBasica[];
   h25_falta_clasif?: H25FaltaClasif[];
 };
@@ -70,8 +75,10 @@ export default function Petitions() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filtroEstado, setFiltroEstado] = useState<string>("todas");
-  const [upstreamCode, setUpstreamCode] = useState<string | null>(null);
+  const [upstream, setUpstream] = useState<UpstreamMetadata | null>(null);
   const [isMock, setIsMock] = useState(false);
+  const upstreamCode = upstream?.code ?? null;
+  const upstreamCodes = getUpstreamCodes(upstream);
 
   useEffect(() => {
     const cargar = async () => {
@@ -83,10 +90,14 @@ export default function Petitions() {
         // Se muestra el origen real: con el gateway en fallback, estas filas son
         // ejemplos y no deben leerse como registros institucionales.
         setIsMock(data.isMock === true);
-        setUpstreamCode(data.upstream?.code ?? null);
+        setUpstream(data.upstream ?? null);
 
         const bas = data.h25_denuncias_bas ?? [];
-        const faltas = data.h25_falta_clasif ?? [];
+        // No atribuir una clasificación de otro envelope a una denuncia aunque
+        // coincida el folio: podría proceder de otro snapshot.
+        const faltas = isSameEnvelope(data.upstream, "h25_falta_clasif")
+          ? data.h25_falta_clasif ?? []
+          : [];
 
         const mapeadas: DenunciaTabla[] = bas.map((d) => {
           const falta = faltas.find((f) => f.denuncia_id === d.folio_id);
@@ -131,7 +142,7 @@ export default function Petitions() {
 
   return (
     <section className="space-y-6">
-      {(isMock || upstreamCode) && (
+      {(isMock || upstreamCodes.length > 0) && (
         <div
           role="status"
           className="bg-amber-50 border border-amber-200 text-amber-900 px-4 py-3 rounded text-sm"
@@ -143,11 +154,36 @@ export default function Petitions() {
               información simulada, no expedientes reales.
             </>
           ) : (
-            <>
-              <strong>Aviso: respuesta incompleta</strong>
-              {upstreamCode ? ` (${upstreamCode})` : ""}: faltan tablas del sistema
-              institucional y esta tabla puede estar incompleta.
-            </>
+            <div className="space-y-1">
+              {upstreamCodes.includes("PARTIAL_TABLES") && (
+                <p>
+                  <strong>Aviso: respuesta incompleta</strong> (PARTIAL_TABLES):
+                  faltan tablas del sistema institucional y esta tabla puede estar
+                  incompleta.
+                </p>
+              )}
+              {upstreamCodes.includes("CONFLICTING_TABLES") && (
+                <p>
+                  <strong>Aviso: tablas en conflicto</strong> (CONFLICTING_TABLES):
+                  se encontraron tablas válidas con contenido distinto; se seleccionaron
+                  los datos de la tabla de la raíz.
+                </p>
+              )}
+              {upstreamCodes.includes("MIXED_ENVELOPES") && (
+                <p>
+                  <strong>Aviso: tablas de otro origen</strong> (MIXED_ENVELOPES):
+                  hay clasificaciones en un envelope distinto y no se atribuyen a estas
+                  denuncias.
+                </p>
+              )}
+              {!upstreamCodes.some((code) =>
+                ["PARTIAL_TABLES", "CONFLICTING_TABLES", "MIXED_ENVELOPES"].includes(code),
+              ) && (
+                <p>
+                  <strong>Aviso: respuesta con advertencias</strong> ({upstreamCodes.join(", ")}).
+                </p>
+              )}
+            </div>
           )}
         </div>
       )}

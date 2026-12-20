@@ -60,10 +60,12 @@ export function isSecretUsable(secret: string | null | undefined): secret is str
  *
  * Se deriva de `AUTH_SECRET` **y** de la cuenta administradora vigente
  * (`DFA_ADMIN_EMAIL` + `DFA_ADMIN_PASSWORD`). Así, cambiar la contraseña, el
- * correo o el secreto invalida las sesiones ya emitidas: no basta con que la
- * cuenta vuelva a configurarse igual para que una cookie antigua siga sirviendo
- * (el caso que detectó la revisión: restaurar el correo anterior devolvía el
- * acceso al antiguo titular durante las 8 horas de vida del token).
+ * correo o el secreto invalida las sesiones ya emitidas.
+ *
+ * Límite que debe conocerse: si se restauran los TRES valores originales se
+ * reproduce la misma clave y una cookie no caducada volvería a validar. Para
+ * revocar de forma permanente hay que rotar `AUTH_SECRET`; cambiar solo la
+ * contraseña o el correo no basta si después se reponen los valores anteriores.
  *
  * Devuelve `null` si la configuración está incompleta: los llamantes deben
  * tratar ese caso como "no hay sesión válida" (falla cerrado).

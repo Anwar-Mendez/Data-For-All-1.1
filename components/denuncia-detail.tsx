@@ -17,6 +17,18 @@ import type { DenunciaCompleta } from "@/lib/api-types"
  * buscaba en un dataset distinto y los folios del explorador acababan en
  * "Caso no encontrado".
  */
+/**
+ * Las fechas del dataset son solo día ("2025-01-15"), sin hora. `new Date()`
+ * las interpreta como medianoche UTC y `toLocaleDateString` las pinta en la zona
+ * local: en America/Cancun (UTC-6) el 15 de enero aparecía como 14. Se formatea
+ * en UTC para conservar el día calendario en cualquier zona horaria.
+ */
+function formatearFecha(valor: string, opciones?: Intl.DateTimeFormatOptions): string {
+  const fecha = new Date(valor)
+  if (Number.isNaN(fecha.getTime())) return valor
+  return fecha.toLocaleDateString("es-MX", { timeZone: "UTC", ...opciones })
+}
+
 export default function DenunciaDetail({ denuncia }: { denuncia: DenunciaCompleta }) {
   const router = useRouter()
   // Buscar programas relacionados con el área afectada
@@ -62,7 +74,7 @@ export default function DenunciaDetail({ denuncia }: { denuncia: DenunciaComplet
                 <h1 className="text-3xl font-bold text-foreground mb-2">Folio {denuncia.folio_id}</h1>
                 <p className="text-secondary">
                   Registrada el{" "}
-                  {new Date(denuncia.fecha_emision).toLocaleDateString("es-MX", {
+                  {formatearFecha(denuncia.fecha_emision, {
                     year: "numeric",
                     month: "long",
                     day: "numeric",
@@ -151,7 +163,7 @@ export default function DenunciaDetail({ denuncia }: { denuncia: DenunciaComplet
                     <div>
                       <p className="text-sm text-secondary mb-1">Fecha de resolución</p>
                       <p className="font-medium text-foreground">
-                        {new Date(denuncia.resolucion_sancion.fecha_resolucion_final).toLocaleDateString("es-MX")}
+                        {formatearFecha(denuncia.resolucion_sancion.fecha_resolucion_final)}
                       </p>
                     </div>
                     <div>
@@ -202,7 +214,7 @@ export default function DenunciaDetail({ denuncia }: { denuncia: DenunciaComplet
                 <div className="flex items-center gap-2 mb-1">
                   <div className="w-3 h-3 bg-primary rounded-full -ml-[1.4rem]"></div>
                   <p className="text-xs text-secondary">
-                    {new Date(denuncia.fecha_emision).toLocaleDateString("es-MX")}
+                    {formatearFecha(denuncia.fecha_emision)}
                   </p>
                 </div>
                 <p className="font-medium text-foreground">Denuncia registrada</p>
@@ -227,7 +239,7 @@ export default function DenunciaDetail({ denuncia }: { denuncia: DenunciaComplet
                   <div className="flex items-center gap-2 mb-1">
                     <div className="w-3 h-3 bg-success rounded-full -ml-[1.4rem]"></div>
                     <p className="text-xs text-secondary">
-                      {new Date(denuncia.resolucion_sancion.fecha_resolucion_final).toLocaleDateString("es-MX")}
+                      {formatearFecha(denuncia.resolucion_sancion.fecha_resolucion_final)}
                     </p>
                   </div>
                   <p className="font-medium text-foreground">Resolución emitida</p>

@@ -98,7 +98,13 @@ Cómo se guarda esa solicitud:
   la instancia, así que dos peticiones no intercalan líneas. Si una caída deja
   una línea a medias, se cierra con un salto de línea: **nunca se trunca**.
 - Al llegar a 5 MB el archivo se **archiva** con la fecha en el nombre y se
-  empieza otro; no se rechazan solicitudes ni se borra nada.
+  empieza otro; no se rechazan solicitudes ni se borra nada. Hay además una
+  **cuota agregada de 50 MB** para todo el directorio (activo + archivados): al
+  alcanzarla se responde 503 hasta que alguien mueva o expurge archivos, porque
+  las rotaciones por sí solas podían agotar el volumen.
+- Cada registro se codifica una vez como buffer y se comprueba que `write`
+  devolvió todos los bytes antes de confirmar el folio: una escritura corta ya
+  no se reconoce como éxito.
 - En Vercel (filesystem efímero) **se rechaza con 503** salvo que configures un
   `DFA_DATA_DIR` persistente: aceptar la solicitud prometería un folio que se
   perdería al reciclar la instancia. En cualquier despliegue, para durabilidad
@@ -106,6 +112,11 @@ Cómo se guarda esa solicitud:
   este archivo vive en un solo host y no sobrevive a un rollback del proyecto.
 - Con varias instancias, cada una tiene su propio archivo: no hay coordinación
   entre réplicas.
+- El cupo de admisiones (3 por hora e identidad) se cobra **después** de validar
+  la solicitud, así que envíos malformados no agotan el presupuesto de otros.
+  Sin una identidad de cliente fiable (`TRUST_PROXY_HEADERS=1` detrás de un
+  ingress), todos comparten una cubeta por proceso: es una limitación conocida
+  del despliegue, no algo que se pueda resolver solo con la bandera.
 
 ## Estructura
 
@@ -120,6 +131,25 @@ components/ui/       componentes shadcn/ui
 lib/                 sesión, rate limit, validación de API, datos y utilidades
 proxy.ts             protección de /admin (antes middleware.ts)
 ```
+
+## Contrato del gateway de datos
+
+`/api/denuncias` nunca inventa datos sin marcarlos y nunca descarta registros
+aprovechables:
+
+- Valida **por tabla**, no por payload completo. Si una tabla conocida viene
+  malformada, se omite y se informa en `upstream.invalidTables`; las demás se
+  entregan. La respuesta lleva `upstream.code: "PARTIAL_TABLES"` y la cabecera
+  `X-Data-Warning`, y la interfaz muestra un aviso de respuesta incompleta.
+- Solo si **ninguna** tabla conocida es válida devuelve ejemplos marcados
+  (`isMock: true`, `INVALID_SHAPE`).
+- Si una tabla aparece en la raíz y en `datosTablas`, gana la de la **raíz** si
+  es válida; si la raíz no la trae o no es válida, se usa la del sobre. Así ni
+  una raíz vacía tapa registros reales ni un sobre más poblado sustituye las
+  filas de la raíz.
+- El endpoint se valida antes de enviar credenciales: se exige `https://` y no
+  se siguen redirecciones (`redirect: "error"`), porque un 307/308 reenviaría el
+  cuerpo con correo y contraseña.
 
 ## Seguridad
 

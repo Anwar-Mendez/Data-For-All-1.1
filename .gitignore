@@ -84,3 +84,6 @@ coverage/
 # Others
 local/
 .cache-loader/
+
+# Datos locales generados en tiempo de ejecución (solicitudes de acceso)
+.data/

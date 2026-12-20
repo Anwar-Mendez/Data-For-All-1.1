@@ -351,6 +351,13 @@ export default function TrackingSection() {
                       resultado puede estar incompleto.
                     </p>
                   )}
+                  {upstreamCodes.includes('PARTIAL_ROWS') && (
+                    <p>
+                      <strong>Aviso:</strong> algunas filas inválidas se omitieron
+                      (PARTIAL_ROWS); se conservaron las filas válidas y este resultado
+                      puede estar incompleto.
+                    </p>
+                  )}
                   {upstreamCodes.includes('CONFLICTING_TABLES') && (
                     <p>
                       <strong>Aviso:</strong> se encontraron tablas válidas con
@@ -365,7 +372,7 @@ export default function TrackingSection() {
                     </p>
                   )}
                   {!upstreamCodes.some((code) =>
-                    ['PARTIAL_TABLES', 'CONFLICTING_TABLES', 'MIXED_ENVELOPES'].includes(code),
+                    ['PARTIAL_TABLES', 'PARTIAL_ROWS', 'CONFLICTING_TABLES', 'MIXED_ENVELOPES'].includes(code),
                   ) && (
                     <p>
                       <strong>Aviso:</strong> respuesta con advertencias ({upstreamCodes.join(', ')}).

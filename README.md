@@ -110,6 +110,11 @@ Cómo se guarda esa solicitud:
 - Cada registro se codifica una vez como buffer; el registro y el salto de
   reparación comprueban que `write` devolvió todos los bytes antes de confirmar
   el folio. Una escritura corta ya no se reconoce como éxito.
+- Antes de anexar o archivar se impone y verifica el modo **0600**; un `chmod`,
+  `stat` o `fsync` fallido detiene la persistencia en vez de confirmar datos con
+  permisos inseguros. Se sincroniza el archivo **y el directorio** después de
+  crear o rotar, y también al recuperar un folio por reintento. Si el volumen no
+  permite esas operaciones, el endpoint falla sin confirmar el folio.
 - El formulario envía una `Idempotency-Key` UUID que conserva al reintentar y
   descarta al editar o completar el envío. Dentro de la cola, el servidor busca
   la clave en el activo y los archivados: con los mismos nombre, correo y mensaje
@@ -155,12 +160,17 @@ proxy.ts             protección de /admin (antes middleware.ts)
 `/api/denuncias` nunca inventa datos sin marcarlos y nunca descarta registros
 aprovechables:
 
-- Valida **por tabla**, no por payload completo. Si una tabla conocida viene
-  malformada y ningún candidato aporta una versión válida, se omite y se informa
+- Valida **por fila**, no por payload completo. Una fila inválida se omite sin
+  borrar las demás filas aprovechables; el total se informa en
+  `upstream.invalidRows`, con el aviso `PARTIAL_ROWS`. Los campos que las vistas
+  declaran opcionales pueden estar ausentes, pero se valida su tipo si están
+  presentes.
+- Si una tabla conocida viene malformada y ningún candidato aporta un array
+  válido (vacío o con al menos una fila válida), la tabla se omite y se informa
   en `upstream.invalidTables`; las demás se entregan. La respuesta lleva
   `upstream.code: "PARTIAL_TABLES"` y la cabecera `X-Data-Warning`, y la interfaz
-  muestra un aviso de respuesta incompleta. Si coinciden varios avisos,
-  `upstream.codes` los conserva todos.
+  muestra un aviso de respuesta incompleta por tablas ausentes. Si coinciden
+  varios avisos, `upstream.codes` los conserva todos.
 - Solo si **ninguna** tabla conocida es válida devuelve ejemplos marcados
   (`isMock: true`, `INVALID_SHAPE`).
 - Si una tabla aparece en la raíz y en `datosTablas`, gana la de la **raíz** si
@@ -192,7 +202,15 @@ aprovechables:
 
 ## Pendientes conocidos
 
-- La API de NucleoDigital devuelve 502: falta coordinación con la institución.
+- La API de NucleoDigital devuelve 502: falta coordinación con la institución y
+  no se pudo verificar su contrato real de nulos. Los campos obligatorios se
+  mantienen estrictos; una fila con un null indebido se omite y se informa.
+- El intake durable requiere un filesystem POSIX con `chmod` y `fsync` de
+  directorios (Linux en Vercel); Windows no está soportado y la escritura falla
+  cerrado en vez de confirmar una durabilidad que no puede garantizar.
+- En producción hay que **precrear `DFA_DATA_DIR` con modo 0700** en el volumen
+  persistente. La creación recursiva inicial no sincroniza toda la cadena de
+  directorios padre; los archivos siempre se comprueban con modo 0600.
 - `components/ui/` contiene componentes shadcn que hoy no se usan; conviene depurarlos.
 - No hay pruebas E2E de navegador para la interacción visual. `npm test` cubre
   unidades y integración HTTP; el CI ejecuta además tipos, lint y build.

@@ -7,10 +7,11 @@
 // consumidores rompían al hacer `.map()`/`.find()` sobre un objeto.
 //
 // Aquí se valida lo que la interfaz consume: cada tabla conocida, si viene,
-// debe ser un array de filas con los campos que se leen. Las tablas ausentes se
-// toleran (la UI ya las trata como `?? []`) y los arrays vacíos siguen siendo
-// válidos. Se aceptan las dos envolturas reales: tablas en la raíz o dentro de
-// `datosTablas`.
+// debe ser un array y cada fila se comprueba por separado. Una fila inválida se
+// omite sin borrar las demás; un candidate sin ninguna fila válida se rechaza.
+// Las tablas ausentes se toleran (la UI ya las trata como `?? []`) y los arrays
+// vacíos siguen siendo válidos. Se aceptan las dos envolturas reales: tablas en
+// la raíz o dentro de `datosTablas`.
 //
 // Los esquemas NO usan `.passthrough()`: los campos no declarados se descartan.
 // Así una respuesta con estructuras anidadas enormes o con datos que la UI no
@@ -60,8 +61,16 @@ const faltaSchema = z
 const procesoSchema = z
   .object({
     denuncia_id: z.number(),
-    plazos_legales_dias: z.number(),
-    medidas_cautelares: z.string(),
+    // Tracking ya contempla su omisión: conserva la medida aunque no haya
+    // plazo. null se normaliza como ausencia; un tipo presente incorrecto falla.
+    plazos_legales_dias: z
+      .number()
+      .nullish()
+      .transform((value) => value ?? undefined),
+    medidas_cautelares: z
+      .string()
+      .nullish()
+      .transform((value) => value ?? undefined),
   });
 
 const resolucionSchema = z
@@ -73,21 +82,23 @@ const resolucionSchema = z
     monto_suspension: z.number().nullable().optional(),
   });
 
-/** Tablas que la interfaz sabe leer, normalizadas en la raíz de la respuesta. */
-/** Esquema de cada tabla conocida, para validarlas de forma independiente. */
+/** Esquema de fila de cada tabla conocida, validado de forma independiente. */
 const ESQUEMAS_POR_TABLA = {
-  h25_denuncias_bas: z.array(denunciaBasicaSchema),
-  h25_sp: z.array(servidorPublicoSchema),
-  h25_datos_sp: z.array(servidorPublicoSchema),
-  h25_denunc_anon: z.array(denuncianteSchema),
-  h25_falta_clasif: z.array(faltaSchema),
-  h25_proc_inv: z.array(procesoSchema),
-  h25_res_sanc: z.array(resolucionSchema),
+  h25_denuncias_bas: denunciaBasicaSchema,
+  h25_sp: servidorPublicoSchema,
+  h25_datos_sp: servidorPublicoSchema,
+  h25_denunc_anon: denuncianteSchema,
+  h25_falta_clasif: faltaSchema,
+  h25_proc_inv: procesoSchema,
+  h25_res_sanc: resolucionSchema,
 } as const;
 
 export const nucleoTablasSchema = z.object(
   Object.fromEntries(
-    Object.entries(ESQUEMAS_POR_TABLA).map(([tabla, esquema]) => [tabla, esquema.optional()]),
+    Object.entries(ESQUEMAS_POR_TABLA).map(([tabla, esquema]) => [
+      tabla,
+      z.array(esquema).optional(),
+    ]),
   ),
 );
 
@@ -111,6 +122,8 @@ export interface NucleoTablasResultado {
   tablas: NucleoTablas;
   /** Tablas conocidas cuya forma no era válida: se omiten y se informan. */
   tablasInvalidas: string[];
+  /** Filas omitidas de los candidates cuyos datos válidos sí se entregan. */
+  filasInvalidas: Partial<Record<TablaConocida, number>>;
   /**
    * Tablas que la raíz y `datosTablas` traen válidas pero con contenido
    * distinto. Se resuelve con una regla determinista (gana la raíz) y se
@@ -140,14 +153,40 @@ const TABLAS_RELACIONADAS = TABLAS_CONOCIDAS.filter(
   (tabla) => tabla !== "h25_denuncias_bas",
 );
 
+interface CandidateValido {
+  origen: TableSource;
+  data: unknown[];
+  filasInvalidas: number;
+}
+
+/** Acepta un array vacío o con al menos una fila válida; nunca reenvía una fila inválida. */
+function parseFilas(
+  tabla: TablaConocida,
+  value: unknown,
+): { data: unknown[]; filasInvalidas: number } | null {
+  if (!Array.isArray(value)) return null;
+
+  const esquema = ESQUEMAS_POR_TABLA[tabla];
+  const data: unknown[] = [];
+  let filasInvalidas = 0;
+  for (const fila of value) {
+    const parsed = esquema.safeParse(fila);
+    if (parsed.success) data.push(parsed.data);
+    else filasInvalidas += 1;
+  }
+
+  if (data.length === 0 && filasInvalidas > 0) return null;
+  return { data, filasInvalidas };
+}
+
 /**
  * Valida la respuesta y devuelve las tablas aprovechables.
  *
- * La validación es POR TABLA y no por payload completo: si `h25_proc_inv`
- * viene malformado pero las denuncias y clasificaciones están bien, se entregan
- * estas últimas en lugar de sustituir todo por ejemplos (que es lo que hacía el
- * rechazo global). Las tablas inválidas nunca se reenvían: se omiten y se
- * informan en `tablasInvalidas`.
+ * La validación es POR FILA y no por payload completo: una fila malformada se
+ * omite y se cuenta en `filasInvalidas`, sin borrar las filas aprovechables de
+ * esa tabla ni sustituir todo por ejemplos. Si ningún candidate de una tabla
+ * aporta al menos una fila válida (o un array vacío), la tabla se omite y se
+ * informa en `tablasInvalidas`.
  *
  * Cuando la respuesta trae una tabla tanto en la raíz como en `datosTablas`,
  * gana la de la raíz si es válida; si la raíz no la trae o no es válida, se usa
@@ -173,14 +212,12 @@ export function parseNucleoTablas(payload: unknown): NucleoTablasResultado | nul
   const tablasInvalidas = new Set<string>();
   const tablasEnConflicto = new Set<string>();
   const origenTablas: Partial<Record<TablaConocida, TableSource>> = {};
-  const validosPorTabla: Partial<
-    Record<TablaConocida, { origen: TableSource; data: unknown }[]>
-  > = {};
+  const filasInvalidas: Partial<Record<TablaConocida, number>> = {};
+  const validosPorTabla: Partial<Record<TablaConocida, CandidateValido[]>> = {};
   let validas = 0;
 
   for (const tabla of TABLAS_CONOCIDAS) {
-    const esquema = ESQUEMAS_POR_TABLA[tabla];
-    const validos: { origen: TableSource; data: unknown }[] = [];
+    const validos: CandidateValido[] = [];
     let algunInvalido = false;
 
     // Primero se evalúan todos los candidatos. Así un candidato inválido no
@@ -188,12 +225,16 @@ export function parseNucleoTablas(payload: unknown): NucleoTablasResultado | nul
     for (const candidato of candidatos) {
       if (!(tabla in candidato.valores)) continue;
 
-      const parsed = esquema.safeParse(candidato.valores[tabla]);
-      if (!parsed.success) {
+      const parsed = parseFilas(tabla, candidato.valores[tabla]);
+      if (parsed === null) {
         algunInvalido = true;
         continue;
       }
-      validos.push({ origen: candidato.origen, data: parsed.data });
+      validos.push({
+        origen: candidato.origen,
+        data: parsed.data,
+        filasInvalidas: parsed.filasInvalidas,
+      });
     }
 
     // Solo es inválida si ningún candidato proporciona una versión válida.
@@ -209,6 +250,9 @@ export function parseNucleoTablas(payload: unknown): NucleoTablasResultado | nul
     tablas[tabla] = seleccionado.data;
     origenTablas[tabla] = seleccionado.origen;
     validas += 1;
+    if (seleccionado.filasInvalidas > 0) {
+      filasInvalidas[tabla] = seleccionado.filasInvalidas;
+    }
 
     for (const otro of validos.slice(1)) {
       if (JSON.stringify(seleccionado.data) !== JSON.stringify(otro.data)) {
@@ -237,13 +281,20 @@ export function parseNucleoTablas(payload: unknown): NucleoTablasResultado | nul
       const alternativo = validosPorTabla[tabla]?.find(
         (candidate) => candidate.origen === origenDenuncias,
       );
-      if (alternativo) tablasDelMismoSobre[tabla] = alternativo.data;
+      if (alternativo) {
+        tablasDelMismoSobre[tabla] = alternativo.data;
+        if (alternativo.filasInvalidas > 0) {
+          filasInvalidas[tabla] =
+            (filasInvalidas[tabla] ?? 0) + alternativo.filasInvalidas;
+        }
+      }
     }
   }
 
   return {
     tablas: tablas as NucleoTablas,
     tablasInvalidas: [...tablasInvalidas],
+    filasInvalidas,
     tablasEnConflicto: [...tablasEnConflicto],
     origenTablas,
     tablasDeOtroSobre: [...tablasDeOtroSobre],

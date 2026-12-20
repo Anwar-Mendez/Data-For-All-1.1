@@ -34,6 +34,7 @@ describe("integración HTTP de solicitudes y gateway", { concurrency: 1 }, () =>
         datosTablas: {
           h25_denuncias_bas: [
             { folio_id: 42, fecha_emision: "2025-01-01", estado_denuncia: "En curso" },
+            { folio_id: "invalid", fecha_emision: null, estado_denuncia: "En curso" },
           ],
           h25_res_sanc: [{ denuncia_id: 42, resultado_fallo: "Nested" }],
         },
@@ -243,7 +244,7 @@ describe("integración HTTP de solicitudes y gateway", { concurrency: 1 }, () =>
     assert.equal(fs.existsSync(active()), false);
   });
 
-  it("un activo de exactamente 5 MiB rota antes del append", async () => {
+  it("un activo de exactamente 5 MiB rota y ambos archivos quedan en 0600", async () => {
     await reset();
     const fd = fs.openSync(active(), "w");
     try {
@@ -252,10 +253,17 @@ describe("integración HTTP de solicitudes y gateway", { concurrency: 1 }, () =>
     } finally {
       fs.closeSync(fd);
     }
+    if (process.platform !== "win32") fs.chmodSync(active(), 0o666);
+
     const result = await post({ name: "Rotate", email: "rotate@example.com" }, null);
     assert.equal(result.status, 201);
     assert.equal(files().length, 2);
     assert.ok(fs.statSync(active()).size < MAX_STORE);
+    if (process.platform !== "win32") {
+      for (const name of files()) {
+        assert.equal(fs.statSync(path.join(dataDir, name)).mode & 0o777, 0o600, name);
+      }
+    }
   });
 
   it("cuerpo grande y esquema inválido no consumen admisiones", async () => {
@@ -293,6 +301,11 @@ describe("integración HTTP de solicitudes y gateway", { concurrency: 1 }, () =>
     assert.equal(response.status, 200);
     assert.equal(body.isMock, false);
     assert.equal(receivedDummyAuth, true, "el stub no recibió las credenciales de prueba");
+    assert.equal(body.h25_denuncias_bas?.length, 1);
+    assert.equal(body.h25_denuncias_bas[0].folio_id, 42);
+    assert.equal(body.upstream.invalidRows?.h25_denuncias_bas, 1);
+    assert.equal(body.upstream.codes.includes("PARTIAL_ROWS"), true);
+    assert.equal(body.upstream.codes.includes("PARTIAL_TABLES"), false);
     assert.equal(body.h25_res_sanc[0].resultado_fallo, "Root");
     assert.equal(body.sameEnvelopeTables.h25_res_sanc[0].resultado_fallo, "Nested");
     assert.equal(body.upstream.mixedEnvelopeTables.includes("h25_res_sanc"), true);

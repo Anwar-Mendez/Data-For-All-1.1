@@ -71,8 +71,8 @@ type H25FaltaClasif = {
 type H25ProcesoInv = {
   id_proceso: number
   denuncia_id: number
-  plazos_legales_dias: number
-  medidas_cautelares: string
+  plazos_legales_dias?: number
+  medidas_cautelares?: string
 }
 
 type H25Resolucion = {
@@ -366,6 +366,13 @@ export default function AdminPage() {
                           estar incompletas.
                         </p>
                       )}
+                      {upstreamCodes.includes("PARTIAL_ROWS") && (
+                        <p>
+                          <strong>Aviso: filas omitidas</strong> (PARTIAL_ROWS):
+                          algunas filas inválidas se descartaron; se conservaron las filas
+                          válidas de esas tablas.
+                        </p>
+                      )}
                       {upstreamCodes.includes("CONFLICTING_TABLES") && (
                         <p>
                           <strong>Aviso: tablas en conflicto</strong> (CONFLICTING_TABLES):
@@ -381,7 +388,7 @@ export default function AdminPage() {
                         </p>
                       )}
                       {!upstreamCodes.some((code) =>
-                        ["PARTIAL_TABLES", "CONFLICTING_TABLES", "MIXED_ENVELOPES"].includes(code),
+                        ["PARTIAL_TABLES", "PARTIAL_ROWS", "CONFLICTING_TABLES", "MIXED_ENVELOPES"].includes(code),
                       ) && (
                         <p>
                           <strong>Aviso: respuesta con advertencias</strong> (

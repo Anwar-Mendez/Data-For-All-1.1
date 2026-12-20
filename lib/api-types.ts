@@ -29,8 +29,8 @@ export interface FaltaClasificacion {
 
 export interface ProcesoInvestigacion {
   denuncia_id: number
-  plazos_legales_dias: number
-  medidas_cautelares: "Suspension temporal" | "Reasignacion" | "Ninguna"
+  plazos_legales_dias?: number
+  medidas_cautelares?: "Suspension temporal" | "Reasignacion" | "Ninguna"
 }
 
 export interface ResolucionSancion {

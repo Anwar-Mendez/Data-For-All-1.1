@@ -111,3 +111,120 @@ test("los avisos simultáneos y el legado sin procedencia se conservan", () => {
     false,
   );
 });
+
+test("conserva filas válidas y contabiliza las omitidas en cada tabla", () => {
+  const result = parseNucleoTablas({
+    h25_denuncias_bas: [
+      bas(1),
+      { ...bas(2), folio_id: "invalid" },
+      bas(3),
+    ],
+    h25_res_sanc: [
+      resolucion("Fundada"),
+      { denuncia_id: "invalid", resultado_fallo: "Fundada" },
+    ],
+  });
+
+  assert.ok(result);
+  assert.deepEqual(
+    result.tablas.h25_denuncias_bas.map((row) => row.folio_id),
+    [1, 3],
+  );
+  assert.equal(result.tablas.h25_res_sanc.length, 1);
+  assert.deepEqual(result.filasInvalidas, {
+    h25_denuncias_bas: 1,
+    h25_res_sanc: 1,
+  });
+  assert.equal(result.tablasInvalidas.length, 0);
+});
+
+test("un array sin ninguna fila válida sigue siendo una tabla inválida", () => {
+  assert.equal(
+    parseNucleoTablas({
+      h25_denuncias_bas: [{ folio_id: "invalid", fecha_emision: null }],
+    }),
+    null,
+  );
+});
+
+test("conserva una medida cautelar aunque el plazo legal esté ausente", () => {
+  const result = parseNucleoTablas({
+    h25_proc_inv: [
+      { denuncia_id: 10001, medidas_cautelares: "Suspension temporal" },
+    ],
+  });
+
+  assert.ok(result);
+  assert.equal(
+    result.tablas.h25_proc_inv[0].medidas_cautelares,
+    "Suspension temporal",
+  );
+  assert.equal(result.tablas.h25_proc_inv[0].plazos_legales_dias, undefined);
+  assert.deepEqual(result.filasInvalidas, {});
+});
+
+test("los campos opcionales validan su tipo cuando están presentes", () => {
+  const result = parseNucleoTablas({
+    h25_sp: [],
+    h25_proc_inv: [
+      {
+        denuncia_id: 10001,
+        plazos_legales_dias: "90",
+        medidas_cautelares: "Suspension temporal",
+      },
+    ],
+  });
+
+  assert.ok(result);
+  assert.equal(result.tablas.h25_proc_inv, undefined);
+  assert.equal(result.tablasInvalidas.includes("h25_proc_inv"), true);
+});
+
+test("normaliza null como ausencia en los campos opcionales de investigación", () => {
+  const result = parseNucleoTablas({
+    h25_proc_inv: [
+      {
+        denuncia_id: 10001,
+        plazos_legales_dias: null,
+        medidas_cautelares: "Suspension temporal",
+      },
+      {
+        denuncia_id: 10002,
+        plazos_legales_dias: 90,
+        medidas_cautelares: null,
+      },
+    ],
+  });
+
+  assert.ok(result);
+  assert.equal(result.tablas.h25_proc_inv.length, 2);
+  assert.equal(result.tablas.h25_proc_inv[0].plazos_legales_dias, undefined);
+  assert.equal(
+    result.tablas.h25_proc_inv[0].medidas_cautelares,
+    "Suspension temporal",
+  );
+  assert.equal(result.tablas.h25_proc_inv[1].plazos_legales_dias, 90);
+  assert.equal(result.tablas.h25_proc_inv[1].medidas_cautelares, undefined);
+  assert.deepEqual(result.filasInvalidas, {});
+});
+
+test("suma las filas omitidas del selected y del alternative expuestos", () => {
+  const result = parseNucleoTablas({
+    h25_res_sanc: [
+      resolucion("Root"),
+      { denuncia_id: "invalid", resultado_fallo: "Root" },
+    ],
+    datosTablas: {
+      h25_denuncias_bas: [bas(42)],
+      h25_res_sanc: [
+        resolucion("Nested"),
+        { denuncia_id: null, resultado_fallo: "Nested" },
+      ],
+    },
+  });
+
+  assert.ok(result);
+  assert.equal(result.tablas.h25_res_sanc.length, 1);
+  assert.equal(result.tablasDelMismoSobre.h25_res_sanc.length, 1);
+  assert.equal(result.filasInvalidas.h25_res_sanc, 2);
+});

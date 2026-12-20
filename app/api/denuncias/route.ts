@@ -201,6 +201,7 @@ export async function GET() {
   const {
     tablas,
     tablasInvalidas,
+    filasInvalidas,
     tablasEnConflicto,
     origenTablas,
     tablasDeOtroSobre,
@@ -210,10 +211,12 @@ export async function GET() {
   // faltan, en lugar de sustituir todo por ejemplos. Los avisos no se pisan:
   // `code` conserva el primero por compatibilidad y `codes` los contiene todos.
   const parcial = tablasInvalidas.length > 0;
+  const conFilasInvalidas = Object.keys(filasInvalidas).length > 0;
   const conConflicto = tablasEnConflicto.length > 0;
   const conMezcla = tablasDeOtroSobre.length > 0;
   const codigosAviso: string[] = [];
   if (parcial) codigosAviso.push("PARTIAL_TABLES");
+  if (conFilasInvalidas) codigosAviso.push("PARTIAL_ROWS");
   if (conConflicto) codigosAviso.push("CONFLICTING_TABLES");
   if (conMezcla) codigosAviso.push("MIXED_ENVELOPES");
   const codigoAviso = codigosAviso[0];
@@ -221,6 +224,11 @@ export async function GET() {
   if (parcial) {
     console.warn(
       `[api/denuncias] Respuesta parcial; tablas omitidas: ${tablasInvalidas.join(", ")}.`,
+    );
+  }
+  if (conFilasInvalidas) {
+    console.warn(
+      `[api/denuncias] Filas inválidas omitidas en: ${Object.keys(filasInvalidas).join(", ")}.`,
     );
   }
   if (conConflicto) {
@@ -248,6 +256,7 @@ export async function GET() {
           codes: codigosAviso,
           httpStatus: response.status,
           invalidTables: tablasInvalidas,
+          invalidRows: filasInvalidas,
           conflictingTables: tablasEnConflicto,
           tableSources: origenTablas,
           mixedEnvelopeTables: tablasDeOtroSobre,

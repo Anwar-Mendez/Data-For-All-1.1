@@ -12,6 +12,8 @@ export interface UpstreamMetadata {
   codes?: string[];
   httpStatus?: number | null;
   invalidTables?: string[];
+  /** Filas omitidas por tabla en los candidates cuyos datos sí se entregan. */
+  invalidRows?: Partial<Record<string, number>>;
   conflictingTables?: string[];
   /** Origen del valor seleccionado para cada tabla normalizada. */
   tableSources?: Record<string, TableSource>;

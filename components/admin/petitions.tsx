@@ -168,6 +168,13 @@ export default function Petitions() {
                   incompleta.
                 </p>
               )}
+              {upstreamCodes.includes("PARTIAL_ROWS") && (
+                <p>
+                  <strong>Aviso: filas omitidas</strong> (PARTIAL_ROWS):
+                  algunas filas inválidas se descartaron; se conservaron las válidas y
+                  esta tabla puede estar incompleta.
+                </p>
+              )}
               {upstreamCodes.includes("CONFLICTING_TABLES") && (
                 <p>
                   <strong>Aviso: tablas en conflicto</strong> (CONFLICTING_TABLES):
@@ -183,7 +190,7 @@ export default function Petitions() {
                 </p>
               )}
               {!upstreamCodes.some((code) =>
-                ["PARTIAL_TABLES", "CONFLICTING_TABLES", "MIXED_ENVELOPES"].includes(code),
+                ["PARTIAL_TABLES", "PARTIAL_ROWS", "CONFLICTING_TABLES", "MIXED_ENVELOPES"].includes(code),
               ) && (
                 <p>
                   <strong>Aviso: respuesta con advertencias</strong> ({upstreamCodes.join(", ")}).

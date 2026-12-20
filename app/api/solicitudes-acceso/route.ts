@@ -19,6 +19,11 @@ import { z } from "zod";
 
 import { hasSameOriginIntent } from "@/lib/request-origin";
 import { BodyTooLargeError, readJsonBody } from "@/lib/request-body";
+import {
+  enforcePrivateFile,
+  syncDirectory,
+  syncPrivateFile,
+} from "@/lib/storage-durability";
 import { writeAll } from "@/lib/write-all";
 import {
   pruneRateLimitBuckets,
@@ -76,6 +81,11 @@ interface RegistroSolicitud {
   idempotencyKey: string | null;
 }
 
+interface ReintentoExistente {
+  folio: string;
+  archivo: string;
+}
+
 /**
  * Vercel monta un sistema de archivos efímero: la escritura funciona y se
  * devuelve folio, pero el registro desaparece al reciclar la instancia. Aceptar
@@ -92,9 +102,6 @@ function almacenamientoEfimero(): boolean {
  * (Entre instancias distintas hace falta un almacén externo; ver README.)
  */
 let cola: Promise<unknown> = Promise.resolve();
-
-/** Aviso de permisos ya emitido (para no repetirlo en cada solicitud). */
-let permisosAvisados = false;
 
 function enCola<T>(tarea: () => Promise<T>): Promise<T> {
   const ejecucion = cola.then(tarea, tarea);
@@ -175,7 +182,7 @@ function mismoContenido(
 async function buscarEnArchivo(
   archivo: string,
   candidato: RegistroSolicitud,
-): Promise<string | null> {
+): Promise<ReintentoExistente | null> {
   const input = createReadStream(archivo, { encoding: "utf8" });
   const lineas = createInterface({ input, crlfDelay: Infinity });
 
@@ -204,7 +211,7 @@ async function buscarEnArchivo(
       if (typeof existente.requestId !== "string" || !existente.requestId) {
         throw new Error("registro idempotente sin un folio válido");
       }
-      return existente.requestId;
+      return { folio: existente.requestId, archivo };
     }
     return null;
   } catch (error) {
@@ -219,7 +226,7 @@ async function buscarEnArchivo(
 /** La búsqueda se hace dentro de la cola para que dos reintentos no se pisen. */
 async function buscarReintento(
   candidato: RegistroSolicitud,
-): Promise<string | null> {
+): Promise<ReintentoExistente | null> {
   if (!candidato.idempotencyKey) return null;
 
   let entradas: string[];
@@ -231,8 +238,9 @@ async function buscarReintento(
   }
 
   for (const nombre of entradas.filter(esArchivoAlmacen)) {
-    const folio = await buscarEnArchivo(path.join(/*turbopackIgnore: true*/ DATA_DIR, nombre), candidato);
-    if (folio !== null) return folio;
+    const archivo = path.join(/*turbopackIgnore: true*/ DATA_DIR, nombre);
+    const existente = await buscarEnArchivo(archivo, candidato);
+    if (existente !== null) return existente;
   }
   return null;
 }
@@ -244,12 +252,18 @@ async function archivar(): Promise<void> {
     `solicitudes-acceso-${new Date().toISOString().replace(/[:.]/g, "-")}.jsonl`,
   );
   try {
+    // El rename conserva el modo: se restringe y sincroniza ANTES de archivar.
+    await syncPrivateFile(STORE_FILE);
     await rename(STORE_FILE, destino);
-    console.warn(`[solicitudes-acceso] Almacén archivado en ${destino}.`);
   } catch (error) {
     // ENOENT: no había nada que archivar. Cualquier otro error debe verse.
     if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+    return;
   }
+
+  // La entrada nueva del archivado no queda durable solo con sync() del archivo.
+  await syncDirectory(DATA_DIR);
+  console.warn(`[solicitudes-acceso] Almacén archivado en ${destino}.`);
 }
 
 /**
@@ -260,15 +274,21 @@ async function archivar(): Promise<void> {
  *   se escribieron todos los bytes.
  * - Si el archivo quedó con una línea a medias por una caída anterior, se
  *   cierra con "\n" antes de añadir: no se trunca ni se destruye evidencia.
- * - `sync()` garantiza que el dato esté en disco antes de responder.
+ * - `sync()` del archivo y del directorio, además de la comprobación 0600,
+ *   deben terminar antes de responder; cualquier fallo impide confirmar el folio.
  */
 async function persistir(registro: RegistroSolicitud): Promise<string> {
   await mkdir(DATA_DIR, { recursive: true, mode: 0o700 });
 
-  // Un reintento de un registro ya sincronizado se resuelve antes de cuota o
-  // append: ni siquiera con el volumen lleno se debe perder su folio original.
-  const folioExistente = await buscarReintento(registro);
-  if (folioExistente !== null) return folioExistente;
+  // La línea puede existir aunque un intento anterior fallara antes de sync().
+  // Se revalida y sincroniza archivo+directorio antes de confirmar ese folio;
+  // también se resuelve antes de cuota o append cuando el volumen está lleno.
+  const existente = await buscarReintento(registro);
+  if (existente !== null) {
+    await syncPrivateFile(existente.archivo);
+    await syncDirectory(DATA_DIR);
+    return existente.folio;
+  }
 
   // El mismo buffer se mide para la cuota y se escribe después: no puede haber
   // diferencias entre los bytes reservados y los bytes persistidos.
@@ -291,18 +311,9 @@ async function persistir(registro: RegistroSolicitud): Promise<string> {
   const handle = await open(STORE_FILE, "a+", 0o600);
 
   try {
-    // `mode` solo aplica al crear el archivo: si ya existía con permisos más
-    // amplios, se corrigen aquí porque contiene datos personales.
-    try {
-      await handle.chmod(0o600);
-    } catch {
-      if (!permisosAvisados) {
-        permisosAvisados = true;
-        console.warn(
-          "[solicitudes-acceso] No se pudieron ajustar los permisos del almacén a 0600.",
-        );
-      }
-    }
+    // `mode` solo aplica al crear: antes de reparar o anexar datos personales
+    // se exige 0600 y se comprueba. Un chmod fallido detiene la persistencia.
+    await enforcePrivateFile(handle);
 
     const info = await handle.stat();
 
@@ -325,6 +336,8 @@ async function persistir(registro: RegistroSolicitud): Promise<string> {
     await handle.close();
   }
 
+  // fsync del archivo no garantiza la entrada de un archivo nuevo ni un rename.
+  await syncDirectory(DATA_DIR);
   return registro.requestId;
 }
 

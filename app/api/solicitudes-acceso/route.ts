@@ -12,7 +12,7 @@
 //
 // Nunca se guarda una contraseña: el formulario no la recoge.
 
-import { appendFile, mkdir } from "node:fs/promises";
+import { appendFile, mkdir, stat } from "node:fs/promises";
 import path from "node:path";
 
 import { NextResponse } from "next/server";
@@ -33,8 +33,23 @@ const solicitudSchema = z.object({
   message: z.string().trim().max(1000).optional().default(""),
 });
 
-const DATA_DIR = process.env.DFA_DATA_DIR ?? path.join(process.cwd(), ".data");
+// `DFA_DATA_DIR=` vacío (como aparece en .env.example) debe significar "usa el
+// valor por defecto": con `??` se conservaría la cadena vacía y `mkdir("")`
+// fallaría con ENOENT en todas las solicitudes.
+const DATA_DIR = process.env.DFA_DATA_DIR?.trim() || path.join(process.cwd(), ".data");
 const STORE_FILE = path.join(DATA_DIR, "solicitudes-acceso.jsonl");
+
+/** Tope del almacén: sin él, un atacante con muchas IPs podría llenar el disco. */
+const MAX_STORE_BYTES = 5 * 1024 * 1024;
+
+async function storeSize(): Promise<number> {
+  try {
+    const info = await stat(STORE_FILE);
+    return info.size;
+  } catch {
+    return 0; // todavía no existe
+  }
+}
 
 export async function POST(request: Request) {
   if (!hasSameOriginIntent(request)) {
@@ -83,8 +98,26 @@ export async function POST(request: Request) {
   };
 
   try {
-    await mkdir(DATA_DIR, { recursive: true });
-    await appendFile(STORE_FILE, `${JSON.stringify(record)}\n`, "utf8");
+    // Contiene datos personales: carpeta 0700 y archivo 0600.
+    await mkdir(DATA_DIR, { recursive: true, mode: 0o700 });
+
+    if ((await storeSize()) > MAX_STORE_BYTES) {
+      console.error(
+        "[solicitudes-acceso] El almacén alcanzó su tamaño máximo; se rechaza la solicitud.",
+      );
+      return NextResponse.json(
+        {
+          error:
+            "No pudimos registrar tu solicitud. Escribe al administrador del sistema.",
+        },
+        { status: 503 },
+      );
+    }
+
+    await appendFile(STORE_FILE, `${JSON.stringify(record)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
   } catch (error) {
     console.error("[solicitudes-acceso] No se pudo persistir la solicitud.", error);
     return NextResponse.json(

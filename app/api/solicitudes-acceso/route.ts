@@ -9,7 +9,7 @@
 //
 // Nunca se guarda una contraseña: el formulario no la recoge.
 
-import { mkdir, open, rename, stat } from "node:fs/promises";
+import { mkdir, open, readdir, rename, stat } from "node:fs/promises";
 import path from "node:path";
 
 import { NextResponse } from "next/server";
@@ -36,8 +36,17 @@ const solicitudSchema = z.object({
 const DATA_DIR = process.env.DFA_DATA_DIR?.trim() || path.join(process.cwd(), ".data");
 const STORE_FILE = path.join(DATA_DIR, "solicitudes-acceso.jsonl");
 
-/** Al llegar a este tamaño el almacén se archiva y se empieza uno nuevo. */
+/** Al llegar a este tamaño el almacén activo se archiva y se empieza uno nuevo. */
 const MAX_STORE_BYTES = 5 * 1024 * 1024;
+
+/**
+ * Tope agregado del directorio (activo + archivados). Sin él, las rotaciones
+ * podían seguir acumulando archivos hasta agotar el volumen.
+ */
+const MAX_TOTAL_BYTES = 50 * 1024 * 1024;
+
+/** Error tipado para distinguir la cuota alcanzada de un fallo de escritura. */
+class CuotaAlcanzadaError extends Error {}
 
 /**
  * Vercel monta un sistema de archivos efímero: la escritura funciona y se
@@ -77,6 +86,27 @@ async function tamanoActual(): Promise<number> {
   }
 }
 
+/** Suma del archivo activo y de todos los archivados del directorio. */
+async function totalAlmacenado(): Promise<number> {
+  let entradas: string[];
+  try {
+    entradas = await readdir(DATA_DIR);
+  } catch {
+    return 0;
+  }
+
+  let total = 0;
+  for (const nombre of entradas) {
+    if (!nombre.startsWith("solicitudes-acceso") || !nombre.endsWith(".jsonl")) continue;
+    try {
+      total += (await stat(path.join(DATA_DIR, nombre))).size;
+    } catch {
+      // El archivo pudo desaparecer entre el listado y el stat.
+    }
+  }
+  return total;
+}
+
 /** Aparta el archivo lleno con un nombre con fecha; nunca borra registros. */
 async function archivar(): Promise<void> {
   const destino = path.join(
@@ -103,6 +133,10 @@ async function archivar(): Promise<void> {
  */
 async function persistir(registro: unknown): Promise<void> {
   await mkdir(DATA_DIR, { recursive: true, mode: 0o700 });
+
+  if ((await totalAlmacenado()) >= MAX_TOTAL_BYTES) {
+    throw new CuotaAlcanzadaError("cuota total del almacén alcanzada");
+  }
 
   if ((await tamanoActual()) > MAX_STORE_BYTES) {
     await archivar();
@@ -139,7 +173,18 @@ async function persistir(registro: unknown): Promise<void> {
       }
     }
 
-    await handle.write(`${JSON.stringify(registro)}\n`);
+    // Se codifica una sola vez y se comprueba que se escribieron todos los
+    // bytes: un write corto sin excepción dejaría un registro incompleto y aun
+    // así se confirmaría el folio. El byteLength es del buffer, no del string.
+    const linea = Buffer.from(`${JSON.stringify(registro)}\n`, "utf8");
+    const { bytesWritten } = await handle.write(linea);
+
+    if (bytesWritten !== linea.byteLength) {
+      throw new Error(
+        `escritura incompleta: ${bytesWritten} de ${linea.byteLength} bytes`,
+      );
+    }
+
     await handle.sync();
   } finally {
     await handle.close();
@@ -167,15 +212,6 @@ export async function POST(request: Request) {
     );
   }
 
-  pruneRateLimitBuckets();
-  const limit = rateLimit(`solicitud:${rateLimitIdentity(request)}`, 3, 60 * 60 * 1000);
-  if (!limit.ok) {
-    return NextResponse.json(
-      { error: "Demasiadas solicitudes. Intenta más tarde." },
-      { status: 429, headers: { "Retry-After": String(limit.retryAfter) } },
-    );
-  }
-
   let payload: unknown;
   try {
     payload = await request.json();
@@ -188,6 +224,18 @@ export async function POST(request: Request) {
     return NextResponse.json(
       { error: "Revisa tu nombre y tu correo electrónico." },
       { status: 400 },
+    );
+  }
+
+  // El cupo de admisiones se cobra SOLO cuando la solicitud ya es válida:
+  // antes se cobraba al recibir el cuerpo, así que envíos malformados o con un
+  // correo inválido agotaban el presupuesto de todos los demás solicitantes.
+  pruneRateLimitBuckets();
+  const limit = rateLimit(`solicitud:${rateLimitIdentity(request)}`, 3, 60 * 60 * 1000);
+  if (!limit.ok) {
+    return NextResponse.json(
+      { error: "Demasiadas solicitudes. Intenta más tarde." },
+      { status: 429, headers: { "Retry-After": String(limit.retryAfter) } },
     );
   }
 
@@ -208,6 +256,19 @@ export async function POST(request: Request) {
   try {
     await enCola(() => persistir(record));
   } catch (error) {
+    if (error instanceof CuotaAlcanzadaError) {
+      console.error(
+        "[solicitudes-acceso] Cuota total del almacén alcanzada; se requiere archivar o mover registros fuera del volumen.",
+      );
+      return NextResponse.json(
+        {
+          error:
+            "El registro de solicitudes alcanzó su capacidad. Escribe al administrador del sistema.",
+        },
+        { status: 503 },
+      );
+    }
+
     console.error(
       "[solicitudes-acceso] No se pudo persistir la solicitud.",
       error instanceof Error ? error.name : "error desconocido",

@@ -131,14 +131,24 @@ export default function Petitions() {
 
   return (
     <section className="space-y-6">
-      {isMock && (
+      {(isMock || upstreamCode) && (
         <div
           role="status"
           className="bg-amber-50 border border-amber-200 text-amber-900 px-4 py-3 rounded text-sm"
         >
-          <strong>Aviso: datos de ejemplo.</strong> El sistema institucional no
-          respondió{upstreamCode ? ` (${upstreamCode})` : ""}; esta tabla muestra
-          información simulada, no expedientes reales.
+          {isMock ? (
+            <>
+              <strong>Aviso: datos de ejemplo.</strong> El sistema institucional no
+              respondió{upstreamCode ? ` (${upstreamCode})` : ""}; esta tabla muestra
+              información simulada, no expedientes reales.
+            </>
+          ) : (
+            <>
+              <strong>Aviso: respuesta incompleta</strong>
+              {upstreamCode ? ` (${upstreamCode})` : ""}: faltan tablas del sistema
+              institucional y esta tabla puede estar incompleta.
+            </>
+          )}
         </div>
       )}
 

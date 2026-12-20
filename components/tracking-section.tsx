@@ -316,23 +316,26 @@ export default function TrackingSection() {
             <p
               role="status"
               className={
-                dataSource === 'api'
+                dataSource === 'api' && !upstreamCode
                   ? 'mt-3 text-xs text-[#6B7280]'
                   : 'mt-3 text-xs bg-amber-50 border border-amber-200 text-amber-900 px-3 py-2 rounded'
               }
             >
-              {dataSource === 'api' ? (
-                <>
-                  Resultado obtenido del sistema institucional
-                  {upstreamCode ? ` (${upstreamCode})` : ''}.
-                </>
-              ) : (
+              {dataSource === 'mock' ? (
                 <>
                   <strong>Aviso:</strong> la consulta al sistema institucional no
                   está disponible{upstreamCode ? ` (${upstreamCode})` : ''}, así que
                   este resultado muestra <strong>datos de ejemplo</strong>. No
                   corresponde a una denuncia real.
                 </>
+              ) : upstreamCode ? (
+                <>
+                  <strong>Aviso:</strong> respuesta incompleta del sistema
+                  institucional{upstreamCode ? ` (${upstreamCode})` : ''}: faltan
+                  algunas tablas y este resultado puede estar incompleto.
+                </>
+              ) : (
+                <>Resultado obtenido del sistema institucional.</>
               )}
             </p>
           )}

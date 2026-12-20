@@ -117,23 +117,28 @@ async function obtenerDatosDesdeApi(): Promise<ApiResponse> {
     throw new Error("No se pudieron cargar los datos de la API");
   }
 
-  // 👇 Igual que en TrackingSection: soporta API real y MOCK_DATA
-  const raw: any = await res.json();
+  const raw = (await res.json()) as ApiResponse & {
+    datosTablas?: Record<string, unknown>;
+  };
 
-  // Si viene de la API real → los datos van en raw.datosTablas
-  // Si viene del mock → vienen directo en raw
-  const tablas = raw.datosTablas ?? raw;
+  // El gateway normaliza las tablas en la raíz; se acepta también el sobre
+  // anidado por compatibilidad.
+  const tablas = (raw.datosTablas ?? raw) as Record<string, unknown>;
 
-  const h25_sp: H25ServidorPublico[] =
-    tablas.h25_sp ?? tablas.h25_datos_sp ?? [];
+  const h25_sp = (tablas.h25_sp ?? tablas.h25_datos_sp ?? []) as H25ServidorPublico[];
 
   return {
+    // La procedencia viaja junto a las tablas: sin estos campos el panel no
+    // puede avisar de que las cifras son de ejemplo (isMock:false explícito
+    // cuando la respuesta viene de la API real).
+    isMock: raw.isMock === true,
+    upstream: raw.upstream ?? { ok: raw.isMock !== true, code: undefined },
     h25_sp,
-    h25_denunc_anon: tablas.h25_denunc_anon ?? [],
-    h25_denuncias_bas: tablas.h25_denuncias_bas ?? [],
-    h25_falta_clasif: tablas.h25_falta_clasif ?? [],
-    h25_proc_inv: tablas.h25_proc_inv ?? [],
-    h25_res_sanc: tablas.h25_res_sanc ?? [],
+    h25_denunc_anon: (tablas.h25_denunc_anon ?? []) as H25Denunciante[],
+    h25_denuncias_bas: (tablas.h25_denuncias_bas ?? []) as H25DenunciaBasica[],
+    h25_falta_clasif: (tablas.h25_falta_clasif ?? []) as H25FaltaClasif[],
+    h25_proc_inv: (tablas.h25_proc_inv ?? []) as H25ProcesoInv[],
+    h25_res_sanc: (tablas.h25_res_sanc ?? []) as H25Resolucion[],
   };
 }
 
@@ -319,14 +324,24 @@ export default function AdminPage() {
               {loading && <p className="text-sm text-secondary">Cargando datos de la API...</p>}
               {error && !loading && <p className="text-sm text-red-600">{error}</p>}
 
-              {isMock && !loading && (
+              {(isMock || upstreamCode) && !loading && (
                 <div
                   role="status"
                   className="bg-amber-50 border border-amber-200 text-amber-900 px-4 py-3 rounded text-sm"
                 >
-                  <strong>Aviso: datos de ejemplo.</strong> El sistema institucional
-                  no respondió{upstreamCode ? ` (${upstreamCode})` : ""}; las cifras y
-                  expedientes de este panel son simulados.
+                  {isMock ? (
+                    <>
+                      <strong>Aviso: datos de ejemplo.</strong> El sistema institucional
+                      no respondió{upstreamCode ? ` (${upstreamCode})` : ""}; las cifras y
+                      expedientes de este panel son simulados.
+                    </>
+                  ) : (
+                    <>
+                      <strong>Aviso: respuesta incompleta</strong>
+                      {upstreamCode ? ` (${upstreamCode})` : ""}: faltan tablas del
+                      sistema institucional y algunas cifras pueden estar incompletas.
+                    </>
+                  )}
                 </div>
               )}
 
@@ -457,7 +472,9 @@ export default function AdminPage() {
                         <div className="pt-4 border-t border-border mt-4 space-y-3">
                           <div>
                             <p className="text-xs text-secondary mb-1">
-                              Los datos mostrados se obtienen directamente de la API oficial.
+                              {isMock
+                                ? "Los datos mostrados son de ejemplo: la API oficial no respondió."
+                                : "Los datos mostrados se obtienen directamente de la API oficial."}
                             </p>
                             <p className="text-xs text-secondary">
                               Este panel es un resumen visual; el detalle completo puede verse en otros módulos.

@@ -32,6 +32,7 @@ export default function Navbar() {
 
   // NUEVO: estado para el menú móvil
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [logoutError, setLogoutError] = useState(false);
 
   // La cookie de sesión es HttpOnly, así que no se puede leer desde JS:
   // se consulta al servidor en cada cambio de ruta.
@@ -57,10 +58,21 @@ export default function Navbar() {
   }, [pathname]);
 
   const handleLogout = async () => {
+    setLogoutError(false);
+
     try {
-      await fetch("/api/auth/logout", { method: "POST" });
+      const res = await fetch("/api/auth/logout", { method: "POST" });
+
+      // Solo se da por cerrada la sesión cuando el servidor confirma que
+      // borró la cookie. Si no, la cookie HttpOnly sigue viva y /admin
+      // seguiría admitiendo al siguiente usuario de este navegador.
+      if (!res.ok) {
+        setLogoutError(true);
+        return;
+      }
     } catch {
-      // Si el endpoint falla, el proxy igual pedirá credenciales en /admin
+      setLogoutError(true);
+      return;
     }
 
     setIsLoggedIn(false);
@@ -225,6 +237,15 @@ export default function Navbar() {
             )}
           </div>
         </div>
+      )}
+
+      {logoutError && (
+        <p
+          role="alert"
+          className="bg-red-50 border-t border-red-200 text-red-700 text-sm text-center py-2 px-4"
+        >
+          No se pudo cerrar la sesión. Tu sesión sigue activa; inténtalo de nuevo.
+        </p>
       )}
     </header>
   );

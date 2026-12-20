@@ -3,10 +3,12 @@
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 
 export default function AdminNavbar() {
   const router = useRouter();
+  const [logoutError, setLogoutError] = useState(false);
 
   const handleGoHome = () => {
     // Solo navegar al inicio, NO tocar sesión
@@ -14,10 +16,18 @@ export default function AdminNavbar() {
   };
 
   const handleLogout = async () => {
+    setLogoutError(false);
+
     try {
-      await fetch("/api/auth/logout", { method: "POST" });
+      const res = await fetch("/api/auth/logout", { method: "POST" });
+
+      if (!res.ok) {
+        setLogoutError(true);
+        return;
+      }
     } catch {
-      // La cookie es HttpOnly: si el endpoint falla, el proxy seguirá pidiendo login
+      setLogoutError(true);
+      return;
     }
 
     router.push("/");
@@ -70,6 +80,15 @@ export default function AdminNavbar() {
           </Button>
         </div>
       </nav>
+
+      {logoutError && (
+        <p
+          role="alert"
+          className="bg-red-50 border-t border-red-200 text-red-700 text-sm text-center py-2 px-4"
+        >
+          No se pudo cerrar la sesión. Tu sesión sigue activa; inténtalo de nuevo.
+        </p>
+      )}
     </header>
   );
 }

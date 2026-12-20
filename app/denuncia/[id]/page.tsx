@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 
 import DenunciaDetail from "@/components/denuncia-detail";
 import { getDenunciaById } from "@/lib/api-mock-data";
+import { parseFolio } from "@/lib/folio";
 
 /**
  * Ruta heredada `/denuncia/[id]`.
@@ -19,8 +20,9 @@ export default async function LegacyDenunciaPage({
 }) {
   const { id } = await params;
 
-  const folio = Number.parseInt(id, 10);
-  const denuncia = Number.isFinite(folio) ? getDenunciaById(folio) : undefined;
+  // Debe coincidir con la ruta canónica: solo folios completamente decimales.
+  const folio = parseFolio(id);
+  const denuncia = folio === null ? undefined : getDenunciaById(folio);
 
   if (denuncia) {
     return <DenunciaDetail denuncia={denuncia} />;

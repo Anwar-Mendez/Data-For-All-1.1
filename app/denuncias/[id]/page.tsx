@@ -8,6 +8,7 @@ import Footer from "@/components/footer"
 import DenunciaDetail from "@/components/denuncia-detail"
 import { mockComplaints } from "@/lib/complaints-data"
 import { getDenunciaById } from "@/lib/api-mock-data"
+import { parseFolio } from "@/lib/folio"
 import { Card } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 
@@ -18,9 +19,11 @@ export default function CasoDetallePage() {
 
   // Los folios numéricos del explorador (10001, ...) viven en otro dataset:
   // se resuelven aquí para que los enlaces del explorador y los marcadores
-  // antiguos no caigan en "Caso no encontrado".
-  const folio = Number.parseInt(id, 10)
-  const denuncia = Number.isFinite(folio) ? getDenunciaById(folio) : undefined
+  // antiguos no caigan en "Caso no encontrado". Solo se acepta el folio si el
+  // identificador completo es decimal (parseFolio); "10001abc" o "1.5" no
+  // deben abrir un expediente.
+  const folio = parseFolio(id)
+  const denuncia = folio === null ? undefined : getDenunciaById(folio)
 
   if (!complaint && denuncia) {
     return <DenunciaDetail denuncia={denuncia} />

@@ -8,7 +8,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
-import { pruneRateLimitBuckets, rateLimit } from "@/lib/rate-limit";
+import { pruneRateLimitBuckets, rateLimit, rateLimitIdentity } from "@/lib/rate-limit";
 import {
   SESSION_COOKIE,
   SESSION_MAX_AGE,
@@ -27,10 +27,8 @@ const GENERIC_ERROR = "Correo o contraseña incorrectos.";
 export async function POST(request: Request) {
   pruneRateLimitBuckets();
 
-  const forwardedFor = request.headers.get("x-forwarded-for") ?? "";
-  const clientIp = forwardedFor.split(",")[0]?.trim() || "desconocida";
-
-  const limit = rateLimit(`login:${clientIp}`);
+  // La identidad no la elige el cliente: ver rateLimitIdentity.
+  const limit = rateLimit(`login:${rateLimitIdentity(request)}`);
   if (!limit.ok) {
     return NextResponse.json(
       { error: "Demasiados intentos. Intenta de nuevo en unos minutos." },

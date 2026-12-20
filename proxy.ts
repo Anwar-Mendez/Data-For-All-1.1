@@ -14,6 +14,7 @@ export async function proxy(request: NextRequest) {
   const session = await verifySession(
     request.cookies.get(SESSION_COOKIE)?.value,
     process.env.AUTH_SECRET,
+    process.env.DFA_ADMIN_EMAIL,
   );
 
   if (session) {

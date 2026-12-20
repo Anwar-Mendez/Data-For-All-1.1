@@ -36,12 +36,22 @@ export default function LoginPage() {
         return;
       }
 
-      // Solo rutas internas: evita redirecciones abiertas vía ?next=
+      // Solo rutas de nuestro origen. No basta con que empiece por "/":
+      // valores como `/\example.org` los resuelve el navegador como un origen
+      // externo. Se resuelve la URL y se compara el origen resultante.
       const nextParam = new URLSearchParams(window.location.search).get('next');
-      const target =
-        nextParam && nextParam.startsWith('/') && !nextParam.startsWith('//')
-          ? nextParam
-          : '/admin';
+      let target = '/admin';
+
+      if (nextParam) {
+        try {
+          const resolved = new URL(nextParam, window.location.origin);
+          if (resolved.origin === window.location.origin) {
+            target = `${resolved.pathname}${resolved.search}${resolved.hash}`;
+          }
+        } catch {
+          // Valor inválido: se usa el destino por defecto.
+        }
+      }
 
       router.replace(target);
       router.refresh();

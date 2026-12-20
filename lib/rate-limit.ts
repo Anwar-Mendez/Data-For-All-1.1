@@ -56,3 +56,34 @@ export function pruneRateLimitBuckets(): void {
     if (bucket.resetAt <= now) buckets.delete(key);
   }
 }
+
+/**
+ * Identidad con la que se agrupa el limitador.
+ *
+ * No se puede derivar de una cabecera que el llamante elija: en un
+ * despliegue standalone (`npm start`) Next conserva el `x-forwarded-for`
+ * que mande el cliente, así que esa cabecera no identifica a nadie.
+ *
+ * Solo se lee la cadena de proxies cuando `TRUST_PROXY_HEADERS=1`, es decir,
+ * cuando existe un ingress de confianza delante. Se toma el ÚLTIMO salto
+ * porque es el que afirma el proxy más cercano a nosotros; el prerequisite
+ * documentado es que ese ingress reemplace o añada la cabecera, nunca que la
+ * reenvíe tal cual.
+ *
+ * Sin ingress de confianza se usa una cubeta compartida: el límite no se
+ * puede evadir cambiando cabeceras, a costa de que un cliente pueda agotarlo
+ * para todos. Por eso en producción debe activarse el ingress.
+ */
+export function rateLimitIdentity(request: Request): string {
+  if (process.env.TRUST_PROXY_HEADERS !== "1") return "shared";
+
+  const forwarded = request.headers.get("x-forwarded-for");
+  const hops = (forwarded ?? "")
+    .split(",")
+    .map((hop) => hop.trim())
+    .filter(Boolean);
+
+  const identity = hops.at(-1) ?? request.headers.get("x-real-ip")?.trim();
+
+  return identity || "shared";
+}

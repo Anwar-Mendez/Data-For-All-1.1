@@ -15,7 +15,11 @@ export async function GET(request: Request) {
     .find((part) => part.startsWith(`${SESSION_COOKIE}=`))
     ?.slice(SESSION_COOKIE.length + 1);
 
-  const session = await verifySession(token, process.env.AUTH_SECRET);
+  const session = await verifySession(
+    token,
+    process.env.AUTH_SECRET,
+    process.env.DFA_ADMIN_EMAIL,
+  );
 
   return NextResponse.json(
     {

@@ -80,11 +80,18 @@ export async function signSession(
 
 /**
  * Verifica firma y expiración. Devuelve `null` ante cualquier anomalía
- * (token ausente, malformado, firma inválida o caducado): falla cerrado.
+ * (token ausente, malformado, firma inválida, caducado o emitido para otra
+ * cuenta): falla cerrado.
+ *
+ * `expectedEmail` es la cuenta administradora configurada AHORA. Si cambia
+ * `DFA_ADMIN_EMAIL`, las sesiones emitiradas para la cuenta anterior dejan de
+ * ser válidas aunque conserven firma y plazo; sin esta comprobación, la
+ * autoridad administrativa sobreviviría al relevó del administrador.
  */
 export async function verifySession(
   token: string | undefined | null,
   secret: string | undefined,
+  expectedEmail?: string,
 ): Promise<SessionPayload | null> {
   if (!token || !isSecretUsable(secret)) return null;
 
@@ -130,6 +137,13 @@ export async function verifySession(
   if (candidate.role !== "admin") return null;
   if (typeof candidate.exp !== "number") return null;
   if (candidate.exp * 1000 <= Date.now()) return null;
+
+  if (
+    expectedEmail &&
+    candidate.email.trim().toLowerCase() !== expectedEmail.trim().toLowerCase()
+  ) {
+    return null;
+  }
 
   return { email: candidate.email, role: candidate.role, exp: candidate.exp };
 }

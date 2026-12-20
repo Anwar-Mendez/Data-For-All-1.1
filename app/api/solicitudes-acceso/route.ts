@@ -5,14 +5,11 @@
 //
 // La solicitud se persiste ANTES de confirmar nada en la interfaz. Se guarda
 // en un JSONL local (`.data/solicitudes-acceso.jsonl`, fuera de git) porque el
-// proyecto no tiene base de datos; en un despliegue serverless con sistema de
-// archivos de solo lectura esta ruta responde 500 y la interfaz muestra el
-// error en lugar de confirmar una solicitud que no existe. Ahí hace falta
-// conectar un canal real (base de datos o correo institucional).
+// proyecto no tiene base de datos.
 //
 // Nunca se guarda una contraseña: el formulario no la recoge.
 
-import { appendFile, mkdir, stat } from "node:fs/promises";
+import { mkdir, open, rename, stat } from "node:fs/promises";
 import path from "node:path";
 
 import { NextResponse } from "next/server";
@@ -39,10 +36,39 @@ const solicitudSchema = z.object({
 const DATA_DIR = process.env.DFA_DATA_DIR?.trim() || path.join(process.cwd(), ".data");
 const STORE_FILE = path.join(DATA_DIR, "solicitudes-acceso.jsonl");
 
-/** Tope del almacén: sin él, un atacante con muchas IPs podría llenar el disco. */
+/** Al llegar a este tamaño el almacén se archiva y se empieza uno nuevo. */
 const MAX_STORE_BYTES = 5 * 1024 * 1024;
 
-async function storeSize(): Promise<number> {
+/**
+ * Vercel monta un sistema de archivos efímero: la escritura funciona y se
+ * devuelve folio, pero el registro desaparece al reciclar la instancia. Aceptar
+ * la solicitud ahí sería prometer algo que no se puede cumplir, así que se
+ * rechaza salvo que el operador haya configurado un directorio persistente.
+ */
+function almacenamientoEfimero(): boolean {
+  return Boolean(process.env.VERCEL) && !process.env.DFA_DATA_DIR?.trim();
+}
+
+/**
+ * Cola de escritura en proceso: evita que dos peticiones concurrentes
+ * intercalen líneas o que la comprobación de tamaño y el append se pisen.
+ * (Entre instancias distintas hace falta un almacén externo; ver README.)
+ */
+let cola: Promise<unknown> = Promise.resolve();
+
+/** Aviso de permisos ya emitido (para no repetirlo en cada solicitud). */
+let permisosAvisados = false;
+
+function enCola<T>(tarea: () => Promise<T>): Promise<T> {
+  const ejecucion = cola.then(tarea, tarea);
+  cola = ejecucion.then(
+    () => undefined,
+    () => undefined,
+  );
+  return ejecucion;
+}
+
+async function tamanoActual(): Promise<number> {
   try {
     const info = await stat(STORE_FILE);
     return info.size;
@@ -51,11 +77,93 @@ async function storeSize(): Promise<number> {
   }
 }
 
+/** Aparta el archivo lleno con un nombre con fecha; nunca borra registros. */
+async function archivar(): Promise<void> {
+  const destino = path.join(
+    DATA_DIR,
+    `solicitudes-acceso-${new Date().toISOString().replace(/[:.]/g, "-")}.jsonl`,
+  );
+  try {
+    await rename(STORE_FILE, destino);
+    console.warn(`[solicitudes-acceso] Almacén archivado en ${destino}.`);
+  } catch (error) {
+    // ENOENT: no había nada que archivar. Cualquier otro error debe verse.
+    if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+  }
+}
+
+/**
+ * Persiste el registro.
+ *
+ * - La escritura se hace en un único `write` sobre un descriptor abierto en
+ *   modo append (O_APPEND), de modo que el registro llega completo.
+ * - Si el archivo quedó con una línea a medias por una caída anterior, se
+ *   cierra con "\n" antes de añadir: no se trunca ni se destruye evidencia.
+ * - `sync()` garantiza que el dato esté en disco antes de responder.
+ */
+async function persistir(registro: unknown): Promise<void> {
+  await mkdir(DATA_DIR, { recursive: true, mode: 0o700 });
+
+  if ((await tamanoActual()) > MAX_STORE_BYTES) {
+    await archivar();
+  }
+
+  // "a+": append para escritura y lectura, necesaria para comprobar si la
+  // última línea quedó abierta. Con "a" (solo escritura) read() da EBADF.
+  const handle = await open(STORE_FILE, "a+", 0o600);
+
+  try {
+    // `mode` solo aplica al crear el archivo: si ya existía con permisos más
+    // amplios, se corrigen aquí porque contiene datos personales.
+    try {
+      await handle.chmod(0o600);
+    } catch {
+      if (!permisosAvisados) {
+        permisosAvisados = true;
+        console.warn(
+          "[solicitudes-acceso] No se pudieron ajustar los permisos del almacén a 0600.",
+        );
+      }
+    }
+
+    const info = await handle.stat();
+
+    if (info.size > 0) {
+      const ultimo = Buffer.alloc(1);
+      await handle.read(ultimo, 0, 1, info.size - 1);
+      if (ultimo[0] !== 0x0a) {
+        console.warn(
+          "[solicitudes-acceso] El almacén no terminaba en salto de línea; se cierra la línea parcial.",
+        );
+        await handle.write("\n");
+      }
+    }
+
+    await handle.write(`${JSON.stringify(registro)}\n`);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function POST(request: Request) {
   if (!hasSameOriginIntent(request)) {
     return NextResponse.json(
       { error: "Origen no autorizado." },
       { status: 403 },
+    );
+  }
+
+  if (almacenamientoEfimero()) {
+    console.error(
+      "[solicitudes-acceso] Despliegue con sistema de archivos efímero (VERCEL) y sin DFA_DATA_DIR: no se puede garantizar la persistencia.",
+    );
+    return NextResponse.json(
+      {
+        error:
+          "El registro de solicitudes no está configurado con almacenamiento persistente. Escribe al administrador del sistema.",
+      },
+      { status: 503 },
     );
   }
 
@@ -98,28 +206,12 @@ export async function POST(request: Request) {
   };
 
   try {
-    // Contiene datos personales: carpeta 0700 y archivo 0600.
-    await mkdir(DATA_DIR, { recursive: true, mode: 0o700 });
-
-    if ((await storeSize()) > MAX_STORE_BYTES) {
-      console.error(
-        "[solicitudes-acceso] El almacén alcanzó su tamaño máximo; se rechaza la solicitud.",
-      );
-      return NextResponse.json(
-        {
-          error:
-            "No pudimos registrar tu solicitud. Escribe al administrador del sistema.",
-        },
-        { status: 503 },
-      );
-    }
-
-    await appendFile(STORE_FILE, `${JSON.stringify(record)}\n`, {
-      encoding: "utf8",
-      mode: 0o600,
-    });
+    await enCola(() => persistir(record));
   } catch (error) {
-    console.error("[solicitudes-acceso] No se pudo persistir la solicitud.", error);
+    console.error(
+      "[solicitudes-acceso] No se pudo persistir la solicitud.",
+      error instanceof Error ? error.name : "error desconocido",
+    );
     return NextResponse.json(
       {
         error:

@@ -21,7 +21,13 @@ export default function SignupPage() {
   });
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [requestId, setRequestId] = useState<string | null>(null);
+  // Se guarda el folio junto con el correo que realmente se envió: si el
+  // usuario edita el campo mientras la petición está en vuelo, la confirmación
+  // no debe mostrar un correo distinto del que se registró.
+  const [confirmation, setConfirmation] = useState<{
+    requestId: string;
+    email: string;
+  } | null>(null);
 
   const handleChange = (
     e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>
@@ -53,7 +59,7 @@ export default function SignupPage() {
         return;
       }
 
-      setRequestId(data.requestId);
+      setConfirmation({ requestId: data.requestId, email: formData.email.trim() });
     } catch {
       setError('No pudimos conectar con el servidor. Intenta de nuevo.');
     } finally {
@@ -69,16 +75,16 @@ export default function SignupPage() {
           <h1 className="text-3xl font-bold text-center mb-2">Solicitar Acceso</h1>
           <p className="text-center text-secondary mb-8">Sistema de Denuncias Ciudadanas</p>
 
-          {requestId ? (
+          {confirmation ? (
             <div className="space-y-4">
               <div className="bg-success/10 border border-success/30 rounded-lg p-4 text-sm">
                 <p className="font-semibold mb-1">Solicitud registrada</p>
                 <p className="text-secondary">
                   Recibimos tu solicitud con el folio{' '}
-                  <strong className="text-foreground">{requestId}</strong>. El alta de
+                  <strong className="text-foreground">{confirmation.requestId}</strong>. El alta de
                   cuentas administrativas requiere validación institucional; te
                   contactaremos en{' '}
-                  <strong className="text-foreground">{formData.email}</strong> cuando
+                  <strong className="text-foreground">{confirmation.email}</strong> cuando
                   esté autorizada.
                 </p>
               </div>

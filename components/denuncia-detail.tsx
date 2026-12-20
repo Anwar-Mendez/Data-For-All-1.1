@@ -36,6 +36,19 @@ export default function DenunciaDetail({ denuncia }: { denuncia: DenunciaComplet
     <main className="min-h-screen bg-background">
       <Navbar />
 
+      {/* Este expediente sale de los fixtures del prototipo
+          (lib/api-mock-data.ts), no de un caso real. El aviso debe verse en
+          cualquier ruta que renderice este componente. */}
+      <div className="bg-warning/10 border-b border-warning/30">
+        <div className="container mx-auto px-4 py-3">
+          <p className="text-sm text-foreground">
+            <strong>Aviso:</strong> este expediente es información de ejemplo del
+            prototipo (datos simulados). No corresponde a una denuncia real
+            registrada en ningún sistema oficial.
+          </p>
+        </div>
+      </div>
+
       <div className="container mx-auto px-4 py-12">
         <Button variant="ghost" onClick={() => router.push("/explorador")} className="mb-6">
           ← Volver al explorador

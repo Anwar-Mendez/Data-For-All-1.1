@@ -14,8 +14,10 @@ sociales y orientar al ciudadano sobre dónde presentar cada tipo de denuncia.
 - **TypeScript** en modo estricto
 - **Tailwind CSS v4** + componentes [shadcn/ui](https://ui.shadcn.com)
 - **zod** para validar payloads
-- Node.js 22 (recomendado, es el que usa el CI) o cualquier versión >= 20.9.0,
-  que es el mínimo que exigen las dependencias fijadas en `package-lock.json`
+- Node.js **22.13 o superior** (recomendado y usado por el CI: la última 22.x).
+  Node 20 solo sirve a partir de 20.19: `eslint-visitor-keys@5` exige
+  `^20.19.0 || ^22.13.0 || >=24`, así que 20.9–20.18 no cumplen los `engines`
+  del `package-lock.json`.
 
 ## Puesta en marcha
 

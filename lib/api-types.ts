@@ -24,7 +24,7 @@ export interface DenunciaBasica {
 export interface FaltaClasificacion {
   denuncia_id: number
   tipo_falta: "Corrupcion" | "Etica" | "Abuso de autoridad" | "Negligencia" | "Otra"
-  area_proyecto_vinculado: string
+  area_proyecto_vinculado?: string
 }
 
 export interface ProcesoInvestigacion {

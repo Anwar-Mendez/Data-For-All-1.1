@@ -4,8 +4,10 @@ import { useState } from 'react';
 import PetitionResult from './petition-result';
 import {
   getUpstreamCodes,
-  selectSameEnvelopeTable,
+  selectViewEnvelope,
+  selectViewTable,
   type UpstreamMetadata,
+  type ValidatedNestedEnvelope,
 } from '@/lib/nucleo-provenance';
 
 type ApiDenunciaBasica = {
@@ -34,7 +36,7 @@ type ApiFaltaClasif = {
   id_falta: number;
   denuncia_id: number;
   tipo_falta: string;
-  area_proyecto_vinculado: string;
+  area_proyecto_vinculado?: string;
 };
 
 type ApiProcInv = {
@@ -71,6 +73,7 @@ type ApiResponse = ApiTablas & {
   nombreEquipo?: string;
   datosTablas?: ApiTablas;
   sameEnvelopeTables?: ApiTablas;
+  nestedEnvelope?: ValidatedNestedEnvelope<ApiTablas>;
 };
 
 export default function TrackingSection() {
@@ -82,6 +85,9 @@ export default function TrackingSection() {
   const [upstream, setUpstream] = useState<UpstreamMetadata | null>(null);
   const upstreamCode = upstream?.code ?? null;
   const upstreamCodes = getUpstreamCodes(upstream);
+  const conflictSelection = upstream?.tableSources?.h25_denuncias_bas === 'nested'
+    ? 'el snapshot anidado validado'
+    : 'la tabla de la raíz';
 
   // Guarda últimos folios consultados en este navegador
   const saveFolioLocally = (folioNumber: number) => {
@@ -143,18 +149,21 @@ export default function TrackingSection() {
       // El endpoint marca explícitamente cuándo sirve datos de ejemplo y por qué.
       const source = raw.isMock === true || raw.source !== 'api' ? 'mock' : 'api';
       setDataSource(source);
-      setUpstream(raw.upstream ?? null);
 
-      // El gateway normaliza en la raíz; el sobre anidado se acepta para
-      // respuestas antiguas. Con procedencia, tabla y metadatos van juntos.
-      const tablas: any = raw.upstream?.tableSources
+      // Tracking recupera la preferencia nested de la versión base solo con un
+      // snapshot validado completo; el fallback conserva la selección actual.
+      const fallbackTablas: ApiTablas = raw.upstream?.tableSources
         ? raw
-        : ((raw as any).datosTablas ?? raw);
+        : (raw.datosTablas ?? raw);
+      const view = selectViewEnvelope(raw.nestedEnvelope, fallbackTablas, raw.upstream);
+      const tablas = view.tables;
+      setUpstream(view.upstream ?? null);
+
       const delMismoSobre = <K extends keyof ApiTablas,>(
         tabla: K,
       ): ApiTablas[K] | undefined =>
-        selectSameEnvelopeTable<ApiTablas[K]>(
-          raw.upstream,
+        selectViewTable<ApiTablas, ApiTablas[K]>(
+          view,
           tabla,
           tablas[tabla],
           raw.sameEnvelopeTables?.[tabla],
@@ -362,7 +371,7 @@ export default function TrackingSection() {
                     <p>
                       <strong>Aviso:</strong> se encontraron tablas válidas con
                       contenido distinto (CONFLICTING_TABLES); se seleccionaron los
-                      datos de la tabla de la raíz.
+                      datos de {conflictSelection}.
                     </p>
                   )}
                   {upstreamCodes.includes('MIXED_ENVELOPES') && (

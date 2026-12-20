@@ -9,8 +9,10 @@ import { Card } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import {
   getUpstreamCodes,
-  selectSameEnvelopeTable,
+  selectViewEnvelope,
+  selectViewTable,
   type UpstreamMetadata,
+  type ValidatedNestedEnvelope,
 } from "@/lib/nucleo-provenance"
 
 const RECENT_FOLIOS_KEY = "df4_recent_folios"
@@ -65,7 +67,7 @@ type H25FaltaClasif = {
   id_falta: number
   denuncia_id: number
   tipo_falta: string
-  area_proyecto_vinculado: string
+  area_proyecto_vinculado?: string
 }
 
 type H25ProcesoInv = {
@@ -125,17 +127,20 @@ async function obtenerDatosDesdeApi(): Promise<ApiResponse> {
   const raw = (await res.json()) as ApiResponse & {
     datosTablas?: Record<string, unknown>;
     sameEnvelopeTables?: Record<string, unknown>;
+    nestedEnvelope?: ValidatedNestedEnvelope<Record<string, unknown>>;
   };
 
-  // El gateway normaliza las tablas en la raíz; se acepta también el sobre
-  // anidado por compatibilidad. Si hay procedencia, las tablas y sus metadatos
-  // deben leerse del mismo nivel.
-  const tablas = (raw.upstream?.tableSources
+  // Admin recupera la preferencia nested de la versión base solo cuando el
+  // gateway validó un snapshot completo. En los demás casos conserva root-first.
+  const fallbackTablas = (raw.upstream?.tableSources
     ? raw
     : (raw.datosTablas ?? raw)) as Record<string, unknown>;
+  const view = selectViewEnvelope(raw.nestedEnvelope, fallbackTablas, raw.upstream);
+  const tablas = view.tables;
+  const upstream = view.upstream;
   const valorDelMismoSobre = (tabla: string) =>
-    selectSameEnvelopeTable(
-      raw.upstream,
+    selectViewTable(
+      view,
       tabla,
       tablas[tabla],
       raw.sameEnvelopeTables?.[tabla],
@@ -152,7 +157,7 @@ async function obtenerDatosDesdeApi(): Promise<ApiResponse> {
     // puede avisar de que las cifras son de ejemplo (isMock:false explícito
     // cuando la respuesta viene de la API real).
     isMock: raw.isMock === true,
-    upstream: raw.upstream ?? { ok: raw.isMock !== true, code: undefined },
+    upstream: upstream ?? { ok: raw.isMock !== true, code: undefined },
     h25_sp,
     h25_denunc_anon: (valorDelMismoSobre("h25_denunc_anon") ?? []) as H25Denunciante[],
     h25_denuncias_bas: (tablas.h25_denuncias_bas ?? []) as H25DenunciaBasica[],
@@ -192,6 +197,9 @@ export default function AdminPage() {
   const [isMock, setIsMock] = useState(false)
   const upstreamCode = upstream?.code ?? null
   const upstreamCodes = getUpstreamCodes(upstream)
+  const conflictSelection = upstream?.tableSources?.h25_denuncias_bas === "nested"
+    ? "el snapshot anidado validado"
+    : "la tabla de la raíz"
   // Folios guardados en localStorage (desde TrackingSection).
   // Se leen como almacén externo para no hacer setState dentro de un efecto.
   const recentFoliosRaw = useSyncExternalStore(
@@ -377,7 +385,7 @@ export default function AdminPage() {
                         <p>
                           <strong>Aviso: tablas en conflicto</strong> (CONFLICTING_TABLES):
                           se encontraron tablas válidas con contenido distinto en la raíz y
-                          en datosTablas; se seleccionaron los datos de la tabla de la raíz.
+                          en datosTablas; se seleccionaron los datos de {conflictSelection}.
                         </p>
                       )}
                       {upstreamCodes.includes("MIXED_ENVELOPES") && (

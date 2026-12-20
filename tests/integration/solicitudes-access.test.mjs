@@ -1,4 +1,4 @@
-import { after, before, describe, it } from "node:test";
+import { after, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import fs from "node:fs";
@@ -11,6 +11,17 @@ const MAX_TOTAL = 50 * 1024 * 1024;
 const MAX_STORE = 5 * 1024 * 1024;
 
 describe("integración HTTP de solicitudes y gateway", { concurrency: 1 }, () => {
+  const defaultGatewayPayload = {
+    h25_res_sanc: [{ denuncia_id: 42, resultado_fallo: "Root" }],
+    datosTablas: {
+      h25_denuncias_bas: [
+        { folio_id: 42, fecha_emision: "2025-01-01", estado_denuncia: "En curso" },
+        { folio_id: "invalid", fecha_emision: null, estado_denuncia: "En curso" },
+      ],
+      h25_res_sanc: [{ denuncia_id: 42, resultado_fallo: "Nested" }],
+    },
+  };
+  let gatewayPayload = defaultGatewayPayload;
   let server;
   let upstream;
   let dataDir;
@@ -29,16 +40,7 @@ describe("integración HTTP de solicitudes y gateway", { concurrency: 1 }, () =>
     upstream = http.createServer((req, res) => {
       receivedDummyAuth = req.headers.authorization === "Bearer ci-token";
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({
-        h25_res_sanc: [{ denuncia_id: 42, resultado_fallo: "Root" }],
-        datosTablas: {
-          h25_denuncias_bas: [
-            { folio_id: 42, fecha_emision: "2025-01-01", estado_denuncia: "En curso" },
-            { folio_id: "invalid", fecha_emision: null, estado_denuncia: "En curso" },
-          ],
-          h25_res_sanc: [{ denuncia_id: 42, resultado_fallo: "Nested" }],
-        },
-      }));
+      res.end(JSON.stringify(gatewayPayload));
     });
     upstream.listen(0, "127.0.0.1");
     await once(upstream, "listening");
@@ -53,6 +55,10 @@ describe("integración HTTP de solicitudes y gateway", { concurrency: 1 }, () =>
       await stopUpstream();
       throw error;
     }
+  });
+
+  beforeEach(() => {
+    gatewayPayload = defaultGatewayPayload;
   });
 
   after(async () => {
@@ -309,5 +315,145 @@ describe("integración HTTP de solicitudes y gateway", { concurrency: 1 }, () =>
     assert.equal(body.h25_res_sanc[0].resultado_fallo, "Root");
     assert.equal(body.sameEnvelopeTables.h25_res_sanc[0].resultado_fallo, "Nested");
     assert.equal(body.upstream.mixedEnvelopeTables.includes("h25_res_sanc"), true);
+  });
+
+  it("gateway expone nested completo mientras la normalizada conserva root vacía", async () => {
+    gatewayPayload = {
+      h25_denuncias_bas: [],
+      h25_res_sanc: [{ denuncia_id: 42, resultado_fallo: "Root" }],
+      datosTablas: {
+        h25_denuncias_bas: [
+          { folio_id: 42, fecha_emision: "2025-01-01", estado_denuncia: "En curso" },
+          { folio_id: "invalid", fecha_emision: null, estado_denuncia: "En curso" },
+        ],
+        h25_res_sanc: [{ denuncia_id: 42, resultado_fallo: "Nested" }],
+        h25_falta_clasif: [{ denuncia_id: 42, tipo_falta: "Etica" }],
+      },
+    };
+
+    const response = await fetch(`${baseUrl}/api/denuncias`, { cache: "no-store" });
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.deepEqual(body.h25_denuncias_bas, []);
+    assert.equal(body.upstream.tableSources.h25_denuncias_bas, "root");
+    assert.equal(body.h25_res_sanc[0].resultado_fallo, "Root");
+    assert.ok(body.nestedEnvelope);
+
+    const nested = body.nestedEnvelope;
+    assert.equal(nested.tables.h25_denuncias_bas.length, 1);
+    assert.equal(nested.tables.h25_denuncias_bas[0].folio_id, 42);
+    assert.equal(nested.tables.h25_res_sanc[0].resultado_fallo, "Nested");
+    assert.equal(nested.tables.h25_falta_clasif[0].tipo_falta, "Etica");
+    assert.equal(nested.tables.h25_falta_clasif[0].area_proyecto_vinculado, undefined);
+    assert.equal(nested.upstream.tableSources.h25_denuncias_bas, "nested");
+    assert.equal(nested.upstream.tableSources.h25_res_sanc, "nested");
+    assert.equal(nested.upstream.invalidRows.h25_denuncias_bas, 1);
+    assert.equal(nested.upstream.codes.includes("PARTIAL_ROWS"), true);
+    assert.equal(nested.upstream.codes.includes("PARTIAL_TABLES"), false);
+    assert.equal(nested.upstream.codes.includes("CONFLICTING_TABLES"), true);
+    assert.equal(nested.upstream.mixedEnvelopeTables?.length ?? 0, 0);
+  });
+
+  it("expone un nested vacío válido sin alterar la root normalizada", async () => {
+    gatewayPayload = {
+      h25_denuncias_bas: [
+        { folio_id: 1, fecha_emision: "2025-01-01", estado_denuncia: "En curso" },
+      ],
+      datosTablas: {
+        h25_denuncias_bas: [],
+        h25_res_sanc: [{ denuncia_id: 1, resultado_fallo: "Nested" }],
+      },
+    };
+
+    const response = await fetch(`${baseUrl}/api/denuncias`, { cache: "no-store" });
+    const body = await response.json();
+    assert.equal(body.h25_denuncias_bas[0].folio_id, 1);
+    assert.ok(body.nestedEnvelope);
+    assert.deepEqual(body.nestedEnvelope.tables.h25_denuncias_bas, []);
+    assert.equal(body.nestedEnvelope.tables.h25_res_sanc[0].resultado_fallo, "Nested");
+    assert.equal(body.nestedEnvelope.upstream.codes.includes("CONFLICTING_TABLES"), true);
+  });
+
+  it("no expone nested cuando sus denuncias son inválidas", async () => {
+    gatewayPayload = {
+      h25_denuncias_bas: [
+        { folio_id: 1, fecha_emision: "2025-01-01", estado_denuncia: "En curso" },
+      ],
+      datosTablas: {
+        h25_denuncias_bas: [{ folio_id: "invalid", fecha_emision: null }],
+        h25_res_sanc: [{ denuncia_id: 1, resultado_fallo: "Nested" }],
+      },
+    };
+
+    const response = await fetch(`${baseUrl}/api/denuncias`, { cache: "no-store" });
+    const body = await response.json();
+    assert.equal(body.h25_denuncias_bas[0].folio_id, 1);
+    assert.equal(body.nestedEnvelope, undefined);
+  });
+
+  it("la cabecera incluye avisos que solo existen en nested", async () => {
+    const valid = { folio_id: 42, fecha_emision: "2025-01-01", estado_denuncia: "En curso" };
+    gatewayPayload = {
+      h25_denuncias_bas: [valid],
+      datosTablas: {
+        h25_denuncias_bas: [
+          valid,
+          { folio_id: "invalid", fecha_emision: null, estado_denuncia: "En curso" },
+        ],
+      },
+    };
+
+    const response = await fetch(`${baseUrl}/api/denuncias`, { cache: "no-store" });
+    const body = await response.json();
+    assert.equal(body.upstream.codes.length, 0);
+    assert.ok(body.nestedEnvelope);
+    assert.equal(body.nestedEnvelope.upstream.codes.includes("PARTIAL_ROWS"), true);
+    assert.equal(response.headers.get("x-data-warning")?.includes("PARTIAL_ROWS"), true);
+  });
+
+  it("no incorpora un tercer nivel dentro de nestedEnvelope", async () => {
+    gatewayPayload = {
+      h25_denuncias_bas: [
+        { folio_id: 1, fecha_emision: "2025-01-01", estado_denuncia: "En curso" },
+      ],
+      datosTablas: {
+        h25_denuncias_bas: [
+          { folio_id: 2, fecha_emision: "2025-01-02", estado_denuncia: "En curso" },
+        ],
+        datosTablas: {
+          h25_res_sanc: [{ denuncia_id: 2, resultado_fallo: "Third" }],
+        },
+      },
+    };
+
+    const response = await fetch(`${baseUrl}/api/denuncias`, { cache: "no-store" });
+    const body = await response.json();
+    assert.ok(body.nestedEnvelope);
+    assert.equal(body.nestedEnvelope.tables.h25_denuncias_bas[0].folio_id, 2);
+    assert.equal(body.nestedEnvelope.tables.h25_res_sanc, undefined);
+  });
+
+  it("nested informa PARTIAL_TABLES sin marcar la tabla root como inválida", async () => {
+    gatewayPayload = {
+      h25_denuncias_bas: [
+        { folio_id: 1, fecha_emision: "2025-01-01", estado_denuncia: "En curso" },
+      ],
+      h25_res_sanc: [{ denuncia_id: 1, resultado_fallo: "Root" }],
+      datosTablas: {
+        h25_denuncias_bas: [
+          { folio_id: 2, fecha_emision: "2025-01-02", estado_denuncia: "En curso" },
+        ],
+        h25_res_sanc: { bad: true },
+      },
+    };
+
+    const response = await fetch(`${baseUrl}/api/denuncias`, { cache: "no-store" });
+    const body = await response.json();
+    assert.equal(body.upstream.invalidTables.includes("h25_res_sanc"), false);
+    assert.ok(body.nestedEnvelope);
+    assert.equal(body.nestedEnvelope.upstream.invalidTables.includes("h25_res_sanc"), true);
+    assert.equal(body.nestedEnvelope.upstream.codes.includes("PARTIAL_TABLES"), true);
+    assert.equal(body.nestedEnvelope.tables.h25_res_sanc, undefined);
+    assert.equal(response.headers.get("x-data-warning")?.includes("PARTIAL_TABLES"), true);
   });
 });

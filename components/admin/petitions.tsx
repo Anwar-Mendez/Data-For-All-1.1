@@ -27,7 +27,7 @@ type H25FaltaClasif = {
   id_falta: number;
   denuncia_id: number;
   tipo_falta: string;
-  area_proyecto_vinculado: string;
+  area_proyecto_vinculado?: string;
 };
 
 type ApiResponse = {
@@ -82,6 +82,9 @@ export default function Petitions() {
   const [isMock, setIsMock] = useState(false);
   const upstreamCode = upstream?.code ?? null;
   const upstreamCodes = getUpstreamCodes(upstream);
+  const conflictSelection = upstream?.tableSources?.h25_denuncias_bas === "nested"
+    ? "el snapshot anidado validado"
+    : "la tabla de la raíz";
 
   useEffect(() => {
     const cargar = async () => {
@@ -179,7 +182,7 @@ export default function Petitions() {
                 <p>
                   <strong>Aviso: tablas en conflicto</strong> (CONFLICTING_TABLES):
                   se encontraron tablas válidas con contenido distinto; se seleccionaron
-                  los datos de la tabla de la raíz.
+                  los datos de {conflictSelection}.
                 </p>
               )}
               {upstreamCodes.includes("MIXED_ENVELOPES") && (

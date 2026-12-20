@@ -31,16 +31,16 @@ function formatearFecha(valor: string, opciones?: Intl.DateTimeFormatOptions): s
 
 export default function DenunciaDetail({ denuncia }: { denuncia: DenunciaCompleta }) {
   const router = useRouter()
-  // Buscar programas relacionados con el área afectada
+  const areaProyecto = (
+    denuncia.clasificacion_falta?.area_proyecto_vinculado ?? ""
+  ).toLowerCase()
+  // Buscar programas relacionados con el área afectada, usando una cadena vacía
+  // como fallback cuando la clasificación no la informa.
   const programasRelacionados = programasSociales
     .filter(
       (p) =>
-        denuncia.clasificacion_falta?.area_proyecto_vinculado
-          .toLowerCase()
-          .includes(p.categoria_programa.toLowerCase()) ||
-        p.categoria_programa
-          .toLowerCase()
-          .includes(denuncia.clasificacion_falta?.area_proyecto_vinculado.toLowerCase() || ""),
+        areaProyecto.includes(p.categoria_programa.toLowerCase()) ||
+        p.categoria_programa.toLowerCase().includes(areaProyecto),
     )
     .slice(0, 2)
 

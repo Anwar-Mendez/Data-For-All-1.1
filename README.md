@@ -163,8 +163,8 @@ aprovechables:
 - Valida **por fila**, no por payload completo. Una fila inválida se omite sin
   borrar las demás filas aprovechables; el total se informa en
   `upstream.invalidRows`, con el aviso `PARTIAL_ROWS`. Los campos que las vistas
-  declaran opcionales pueden estar ausentes, pero se valida su tipo si están
-  presentes.
+  declaran opcionales (justificación, área, plazo y medida) pueden estar ausentes
+  o ser `null`, pero se valida su tipo si están presentes.
 - Si una tabla conocida viene malformada y ningún candidato aporta un array
   válido (vacío o con al menos una fila válida), la tabla se omite y se informa
   en `upstream.invalidTables`; las demás se entregan. La respuesta lleva
@@ -173,18 +173,27 @@ aprovechables:
   varios avisos, `upstream.codes` los conserva todos.
 - Solo si **ninguna** tabla conocida es válida devuelve ejemplos marcados
   (`isMock: true`, `INVALID_SHAPE`).
-- Si una tabla aparece en la raíz y en `datosTablas`, gana la de la **raíz** si
-  es válida; si la raíz no la trae o no es válida, se usa la del sobre. Una raíz
-  vacía es una tabla válida: **sí prevalece** sobre las filas del sobre; solo una
-  raíz ausente o inválida permite usar el sobre. Las discrepancias se marcan como
-  `CONFLICTING_TABLES`.
+- En la respuesta **normalizada**, si una tabla aparece en la raíz y en
+  `datosTablas`, gana la de la **raíz** si es válida; si la raíz no la trae o no
+  es válida, se usa la del sobre. Una raíz vacía es válida: **sí prevalece** sobre
+  las filas del sobre. Petitions conserva esta selección root-first y las
+  discrepancias se marcan como `CONFLICTING_TABLES`.
+- Cuando `datosTablas` contiene una tabla `h25_denuncias_bas` válida —incluido
+  `[]`—, el gateway también publica `nestedEnvelope` con las tablas validadas de
+  ese snapshot y metadatos independientes. **Admin dashboard y Tracking** lo
+  prefieren para recuperar su comportamiento base; Petitions lo ignora y sigue
+  usando la respuesta normalizada. La vista nested no rellena tablas ausentes con
+  datos root. Si no hay denuncias nested válidas, la clave se omite y esas vistas
+  usan el fallback normalizado. Los avisos de conflicto indican el origen que cada
+  vista realmente seleccionó. `upstream.codes` y `nestedEnvelope.upstream.codes`
+  separan los avisos por vista; la cabecera `X-Data-Warning` es la unión sin
+  duplicados de ambos conjuntos para monitoreo.
 - Cada tabla conserva su procedencia en `upstream.tableSources` (`root` o
   `nested`). Si la tabla normalizada relacionada procede del otro envelope, se
   señaliza con `MIXED_ENVELOPES`. Cuando existe un candidate válido del mismo
   origen que la denuncia, `sameEnvelopeTables` lo conserva sin cambiar la
-  precedencia root de la tabla normalizada; las vistas usan solo ese candidate
-  y nunca combinan ambos snapshots. Un folio coincidente no demuestra que sean
-  el mismo caso.
+  precedencia root; ese flujo nunca combina ambos snapshots. Un folio coincidente
+  no demuestra que sean el mismo caso.
 - El endpoint se valida antes de enviar credenciales: se exige `https://` y no
   se siguen redirecciones (`redirect: "error"`), porque un 307/308 reenviaría el
   cuerpo con correo y contraseña.

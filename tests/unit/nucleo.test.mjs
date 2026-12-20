@@ -228,3 +228,82 @@ test("suma las filas omitidas del selected y del alternative expuestos", () => {
   assert.equal(result.tablasDelMismoSobre.h25_res_sanc.length, 1);
   assert.equal(result.filasInvalidas.h25_res_sanc, 2);
 });
+
+test("conserva el tipo de falta cuando el área falta o es null", () => {
+  const result = parseNucleoTablas({
+    h25_sp: [],
+    h25_falta_clasif: [
+      { denuncia_id: 42, tipo_falta: "Etica" },
+      { denuncia_id: 43, tipo_falta: "Otra", area_proyecto_vinculado: null },
+      { denuncia_id: 44, tipo_falta: "Etica", area_proyecto_vinculado: 123 },
+    ],
+  });
+
+  assert.ok(result);
+  assert.equal(result.tablas.h25_falta_clasif?.length, 2);
+  assert.equal(result.tablas.h25_falta_clasif[0].tipo_falta, "Etica");
+  assert.equal(result.tablas.h25_falta_clasif[0].area_proyecto_vinculado, undefined);
+  assert.equal(result.tablas.h25_falta_clasif[1].area_proyecto_vinculado, undefined);
+  assert.equal(result.filasInvalidas.h25_falta_clasif, 1);
+  assert.equal(result.tablasInvalidas.includes("h25_falta_clasif"), false);
+});
+
+test("las vistas prefieren nested validado y conservan el fallback", async () => {
+  const { selectViewEnvelope } = await import("../../lib/nucleo-provenance.ts");
+  assert.equal(typeof selectViewEnvelope, "function");
+
+  const nested = {
+    tables: { h25_denuncias_bas: [bas(42)] },
+    upstream: { tableSources: { h25_denuncias_bas: "nested" } },
+  };
+  const fallback = { h25_denuncias_bas: [bas(1)] };
+  const selected = selectViewEnvelope(nested, fallback, {
+    tableSources: { h25_denuncias_bas: "root" },
+  });
+
+  assert.equal(selected.usedNested, true);
+  assert.equal(selected.tables, nested.tables);
+  assert.equal(selected.upstream, nested.upstream);
+
+  const fallbackSelected = selectViewEnvelope(undefined, fallback, undefined);
+  assert.equal(fallbackSelected.usedNested, false);
+  assert.equal(fallbackSelected.tables, fallback);
+  assert.equal(fallbackSelected.upstream, undefined);
+});
+
+test("selectViewTable bloquea alternativas root en una vista nested", async () => {
+  const { selectViewTable } = await import("../../lib/nucleo-provenance.ts");
+  assert.equal(typeof selectViewTable, "function");
+
+  const nestedMissing = {
+    tables: {},
+    upstream: { tableSources: { h25_denuncias_bas: "nested" } },
+    usedNested: true,
+  };
+  assert.equal(
+    selectViewTable(nestedMissing, "h25_res_sanc", undefined, "Root"),
+    undefined,
+  );
+
+  const nestedPresent = {
+    tables: {},
+    upstream: {
+      tableSources: {
+        h25_denuncias_bas: "nested",
+        h25_res_sanc: "nested",
+      },
+    },
+    usedNested: true,
+  };
+  assert.equal(
+    selectViewTable(nestedPresent, "h25_res_sanc", "Nested", "Root"),
+    "Nested",
+  );
+
+  const fallback = {
+    tables: {},
+    upstream: { tableSources: { h25_denuncias_bas: "root" } },
+    usedNested: false,
+  };
+  assert.equal(selectViewTable(fallback, "h25_res_sanc", undefined, "Root"), "Root");
+});

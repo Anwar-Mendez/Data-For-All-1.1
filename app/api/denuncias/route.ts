@@ -103,6 +103,55 @@ function mockResponse(code: FailureCode, httpStatus: number | null) {
   );
 }
 
+function esObjeto(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Valida datosTablas como un snapshot independiente. Solo se expone cuando
+ * contiene denuncias válidas; así una tabla relacionada aislada no oculta root.
+ */
+function parseNestedComplaintEnvelope(payload: unknown) {
+  if (!esObjeto(payload) || !esObjeto(payload.datosTablas)) return null;
+
+  // No se permite un tercer nivel: la vista debe contener un único snapshot.
+  const nestedPayload = Object.fromEntries(
+    Object.entries(payload.datosTablas).filter(([key]) => key !== "datosTablas"),
+  );
+  const nested = parseNucleoTablas(nestedPayload);
+  if (!nested?.origenTablas.h25_denuncias_bas) return null;
+  return nested;
+}
+
+function buildNestedEnvelope(
+  nested: NonNullable<ReturnType<typeof parseNucleoTablas>>,
+  conflictingTables: string[],
+  httpStatus: number,
+) {
+  const codes: string[] = [];
+  if (nested.tablasInvalidas.length > 0) codes.push("PARTIAL_TABLES");
+  if (Object.keys(nested.filasInvalidas).length > 0) codes.push("PARTIAL_ROWS");
+  if (conflictingTables.length > 0) codes.push("CONFLICTING_TABLES");
+
+  const tableSources = Object.fromEntries(
+    Object.keys(nested.origenTablas).map((tabla) => [tabla, "nested" as const]),
+  );
+  return {
+    tables: nested.tablas,
+    upstream: {
+      ok: codes.length === 0,
+      code: codes[0],
+      codes,
+      httpStatus,
+      invalidTables: nested.tablasInvalidas,
+      invalidRows: nested.filasInvalidas,
+      conflictingTables,
+      tableSources,
+      mixedEnvelopeTables: [],
+    },
+  };
+}
+
 export async function GET() {
   const token = process.env.DFA_API_REFRESH_TOKEN?.trim();
   const email = process.env.DFA_API_USER?.trim();
@@ -188,8 +237,9 @@ export async function GET() {
     return mockResponse("INVALID_JSON", response.status);
   }
 
-  // Se normalizan las tablas a la raíz: los consumidores leen `h25_*` directo
-  // o vía `datosTablas ?? raw`, y ambos casos siguen funcionando así.
+  // La respuesta normalizada conserva root-first para Petitions y para el
+  // fallback. Admin/Tracking reciben además nestedEnvelope solo cuando datosTablas
+  // aporta denuncias válidas; esa vista se valida de forma independiente.
   const resultado = parseNucleoTablas(json);
   if (!resultado) {
     console.error(
@@ -207,6 +257,11 @@ export async function GET() {
     tablasDeOtroSobre,
     tablasDelMismoSobre,
   } = resultado;
+  const nestedResultado = parseNestedComplaintEnvelope(json);
+  const nestedEnvelope = nestedResultado
+    ? buildNestedEnvelope(nestedResultado, tablasEnConflicto, response.status)
+    : null;
+
   // Respuesta parcial: se entregan las tablas válidas y se informa cuáles
   // faltan, en lugar de sustituir todo por ejemplos. Los avisos no se pisan:
   // `code` conserva el primero por compatibilidad y `codes` los contiene todos.
@@ -220,6 +275,9 @@ export async function GET() {
   if (conConflicto) codigosAviso.push("CONFLICTING_TABLES");
   if (conMezcla) codigosAviso.push("MIXED_ENVELOPES");
   const codigoAviso = codigosAviso[0];
+  const codigosCabecera = [
+    ...new Set([...codigosAviso, ...(nestedEnvelope?.upstream.codes ?? [])]),
+  ];
 
   if (parcial) {
     console.warn(
@@ -264,6 +322,7 @@ export async function GET() {
         // Alternativas validadas del mismo origen que la denuncia. La tabla
         // normalizada de arriba conserva intacta su precedencia root.
         sameEnvelopeTables: tablasDelMismoSobre,
+        ...(nestedEnvelope ? { nestedEnvelope } : {}),
         ...tablas,
       },
       {
@@ -271,8 +330,8 @@ export async function GET() {
         headers: {
           ...NO_STORE_HEADERS,
           "X-Data-Source": "api",
-          ...(codigosAviso.length > 0
-            ? { "X-Data-Warning": codigosAviso.join(",") }
+          ...(codigosCabecera.length > 0
+            ? { "X-Data-Warning": codigosCabecera.join(",") }
             : {}),
         },
       },

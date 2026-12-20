@@ -55,7 +55,12 @@ const faltaSchema = z
   .object({
     denuncia_id: z.number(),
     tipo_falta: z.string(),
-    area_proyecto_vinculado: z.string(),
+    // Las vistas pueden mostrar el tipo con un placeholder de área. null se
+    // normaliza como ausencia, pero un tipo presente incorrecto sigue fallando.
+    area_proyecto_vinculado: z
+      .string()
+      .nullish()
+      .transform((value) => value ?? undefined),
   });
 
 const procesoSchema = z

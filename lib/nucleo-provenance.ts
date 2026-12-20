@@ -21,6 +21,32 @@ export interface UpstreamMetadata {
   mixedEnvelopeTables?: string[];
 }
 
+export interface ValidatedNestedEnvelope<T> {
+  tables: T;
+  upstream: UpstreamMetadata;
+}
+
+export interface SelectedViewEnvelope<T> {
+  tables: T;
+  upstream: UpstreamMetadata | null | undefined;
+  usedNested: boolean;
+}
+
+/**
+ * Prefiere una vista nested completa solo cuando el gateway la validó junto con
+ * una tabla de denuncias. El fallback conserva la selección root-first actual.
+ */
+export function selectViewEnvelope<T>(
+  nested: ValidatedNestedEnvelope<T> | null | undefined,
+  fallbackTables: T,
+  fallbackUpstream: UpstreamMetadata | null | undefined,
+): SelectedViewEnvelope<T> {
+  if (nested) {
+    return { tables: nested.tables, upstream: nested.upstream, usedNested: true };
+  }
+  return { tables: fallbackTables, upstream: fallbackUpstream, usedNested: false };
+}
+
 /** Devuelve todos los avisos, incluso cuando el gateway los combina. */
 export function getUpstreamCodes(
   upstream: UpstreamMetadata | null | undefined,
@@ -61,4 +87,19 @@ export function selectSameEnvelopeTable<T>(
   matchingValue: T | undefined,
 ): T | undefined {
   return isSameEnvelope(upstream, table) ? selectedValue : matchingValue;
+}
+
+/** Aplica el guardia de snapshot también cuando la tabla nested está ausente. */
+export function selectViewTable<Tables, Value>(
+  view: SelectedViewEnvelope<Tables>,
+  table: string,
+  selectedValue: Value | undefined,
+  matchingValue: Value | undefined,
+): Value | undefined {
+  return selectSameEnvelopeTable(
+    view.upstream,
+    table,
+    selectedValue,
+    view.usedNested ? undefined : matchingValue,
+  );
 }

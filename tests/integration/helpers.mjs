@@ -27,6 +27,25 @@ export async function resetDirectory(directory) {
   }
 }
 
+export async function fetchReadiness(baseUrl, deadline, fetcher = fetch) {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw new Error("readiness deadline exceeded");
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), remaining);
+  try {
+    const response = await fetcher(`${baseUrl}/signup`, {
+      signal: controller.signal,
+    });
+    // La señal sigue activa durante el body: no solo hasta recibir cabeceras.
+    await response.text();
+    if (Date.now() >= deadline) throw new Error("readiness deadline exceeded");
+    return response;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function startDevServer(envOverrides = {}) {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "dfa-solicitudes-"));
   const port = await freePort();
@@ -86,8 +105,7 @@ export async function startDevServer(envOverrides = {}) {
       throw new Error(`Next terminó durante el arranque:\n${output}`);
     }
     try {
-      const response = await fetch(`${baseUrl}/signup`);
-      await response.text();
+      const response = await fetchReadiness(baseUrl, deadline);
       if (response.ok) {
         return { baseUrl, dataDir, output: () => output, stop };
       }

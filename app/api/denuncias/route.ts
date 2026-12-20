@@ -1,21 +1,25 @@
 import { NextResponse } from "next/server";
-import { z } from "zod";
 
 import { NUCLEO_MOCK_DATA } from "@/lib/nucleo-mock";
+import { parseNucleoTablas } from "@/lib/nucleo-schema";
 
 /**
  * Integración con NucleoDigital (comedatos.qroo.gob.mx).
  *
  * Reglas que aplican aquí:
  *  - Ningún secreto se escribe en logs.
- *  - La respuesta externa se valida antes de usarla.
- *  - La llamada externa tiene timeout.
+ *  - La respuesta externa se valida antes de usarla (tablas y campos).
+ *  - La llamada externa tiene timeout y toda la lectura del cuerpo queda
+ *    dentro de la operación protegida.
  *  - Si el origen falla se responde con datos de ejemplo MARCADOS como mock
  *    (`isMock: true` + cabecera `X-Data-Source: mock`) para que el cliente y
  *    el monitoreo puedan distinguirlos de datos reales.
  */
 
-const NUCLEO_ENDPOINT = "https://comedatos.qroo.gob.mx/api/NucleoDigital";
+// Por defecto el endpoint del convenio; se puede sobreescribir para pruebas
+// locales contra un stub (DFA_API_ENDPOINT).
+const NUCLEO_ENDPOINT =
+  process.env.DFA_API_ENDPOINT ?? "https://comedatos.qroo.gob.mx/api/NucleoDigital";
 const UPSTREAM_TIMEOUT_MS = 8_000;
 
 export const runtime = "nodejs";
@@ -25,15 +29,13 @@ type FailureCode =
   | "MISSING_CREDENTIALS"
   | "TIMEOUT"
   | "NETWORK_ERROR"
+  | "BODY_READ_ERROR"
   | "UPSTREAM_HTTP"
   | "UNEXPECTED_CONTENT_TYPE"
   | "INVALID_JSON"
   | "INVALID_SHAPE";
 
 const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
-
-/** Cuerpo esperado: un objeto JSON con las tablas dentro (o `datosTablas`). */
-const nucleoResponseSchema = z.record(z.string(), z.unknown());
 
 function mockResponse(code: FailureCode, httpStatus: number | null) {
   return NextResponse.json(
@@ -67,6 +69,9 @@ export async function GET() {
   }
 
   let response: Response;
+  let rawBody: string;
+  let headersReceived = false;
+
   try {
     response = await fetch(NUCLEO_ENDPOINT, {
       method: "POST",
@@ -78,19 +83,29 @@ export async function GET() {
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       cache: "no-store",
     });
+
+    headersReceived = true;
+
+    // El cuerpo se lee dentro del mismo bloque protegido: si el origen envía
+    // cabeceras y luego se queda colgado o reinicia la conexión, `text()`
+    // rechaza y debe caer en el fallback marcado, no en un error 500.
+    rawBody = await response.text();
   } catch (error) {
     const isTimeout =
       error instanceof Error &&
       (error.name === "TimeoutError" || error.name === "AbortError");
 
-    console.error(
-      `[api/denuncias] Fallo de red con NucleoDigital: ${isTimeout ? "timeout" : "error de conexión"}`,
-    );
-    return mockResponse(isTimeout ? "TIMEOUT" : "NETWORK_ERROR", null);
+    const code: FailureCode = isTimeout
+      ? "TIMEOUT"
+      : headersReceived
+        ? "BODY_READ_ERROR"
+        : "NETWORK_ERROR";
+
+    console.error(`[api/denuncias] Fallo de transporte con NucleoDigital (${code}).`);
+    return mockResponse(code, null);
   }
 
   const contentType = response.headers.get("content-type") ?? "";
-  const rawBody = await response.text();
 
   if (!response.ok) {
     console.error(
@@ -114,16 +129,19 @@ export async function GET() {
     return mockResponse("INVALID_JSON", response.status);
   }
 
-  const parsed = nucleoResponseSchema.safeParse(json);
-  if (!parsed.success) {
+  // Se normalizan las tablas a la raíz: los consumidores leen
+  // `h25_*` directamente o vía `datosTablas ?? raw`, y ambos casos siguen
+  // funcionando con esta forma.
+  const tablas = parseNucleoTablas(json);
+  if (!tablas) {
     console.error(
-      "[api/denuncias] La respuesta de NucleoDigital no tiene la forma esperada.",
+      "[api/denuncias] La respuesta de NucleoDigital no tiene las tablas ni los campos esperados.",
     );
     return mockResponse("INVALID_SHAPE", response.status);
   }
 
   return NextResponse.json(
-    { source: "api" as const, isMock: false, ...parsed.data },
+    { source: "api" as const, isMock: false, ...tablas },
     {
       status: 200,
       headers: { ...NO_STORE_HEADERS, "X-Data-Source": "api" },

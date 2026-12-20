@@ -1,15 +1,30 @@
 import { redirect } from "next/navigation";
 
+import DenunciaDetail from "@/components/denuncia-detail";
+import { getDenunciaById } from "@/lib/api-mock-data";
+
 /**
- * Ruta heredada. `/denuncia/[id]` y `/denuncias/[id]` eran dos copias de la
- * misma página que ya habían empezado a divergir. La canónica es
- * `/denuncias/[id]`; aquí solo se redirige para no romper enlaces antiguos.
+ * Ruta heredada `/denuncia/[id]`.
+ *
+ * Históricamente resolvía folios numéricos (10001, 10002, ...) del dataset de
+ * NucleoDigital, que es lo que enlaza el explorador y lo que la gente tiene
+ * guardado en marcadores. Se mantiene ese comportamiento y solo se redirige a
+ * la ruta canónica cuando el valor no corresponde a un folio, para no romper
+ * los enlaces que apunten a los ids de `mockComplaints`.
  */
-export default async function LegacyDenunciaRedirect({
+export default async function LegacyDenunciaPage({
   params,
 }: {
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
+
+  const folio = Number.parseInt(id, 10);
+  const denuncia = Number.isFinite(folio) ? getDenunciaById(folio) : undefined;
+
+  if (denuncia) {
+    return <DenunciaDetail denuncia={denuncia} />;
+  }
+
   redirect(`/denuncias/${encodeURIComponent(id)}`);
 }

@@ -2,6 +2,13 @@
 
 import { useState } from 'react';
 import PetitionResult from './petition-result';
+import {
+  getUpstreamCodes,
+  selectViewEnvelope,
+  selectViewTable,
+  type UpstreamMetadata,
+  type ValidatedNestedEnvelope,
+} from '@/lib/nucleo-provenance';
 
 type ApiDenunciaBasica = {
   folio_id: number;
@@ -11,12 +18,12 @@ type ApiDenunciaBasica = {
 };
 
 type ApiServidorPublico = {
-  id_sp: number;
+  id_sp?: number;
   denuncia_id: number;
   organismo_alcaldia: string;
   cargo_grado_servidor: string;
-  tipo_de_falta: string;
-  unidad_investigadora: string;
+  tipo_de_falta?: string;
+  unidad_investigadora?: string;
 };
 
 type ApiDenunciante = {
@@ -29,7 +36,7 @@ type ApiFaltaClasif = {
   id_falta: number;
   denuncia_id: number;
   tipo_falta: string;
-  area_proyecto_vinculado: string;
+  area_proyecto_vinculado?: string;
 };
 
 type ApiProcInv = {
@@ -48,20 +55,7 @@ type ApiResolucion = {
   monto_suspension?: number;
 };
 
-type ApiResponse = {
-  // Estructura de la API real
-  source?: 'api' | 'mock';
-  nombreEquipo?: string;
-  datosTablas?: {
-    h25_denuncias_bas?: ApiDenunciaBasica[];
-    h25_datos_sp?: ApiServidorPublico[];
-    h25_sp?: ApiServidorPublico[];
-    h25_denunc_anon?: ApiDenunciante[];
-    h25_falta_clasif?: ApiFaltaClasif[];
-    h25_proc_inv?: ApiProcInv[];
-    h25_res_sanc?: ApiResolucion[];
-  };
-  // Formato plano (mocks)
+type ApiTablas = {
   h25_denuncias_bas?: ApiDenunciaBasica[];
   h25_datos_sp?: ApiServidorPublico[];
   h25_sp?: ApiServidorPublico[];
@@ -71,12 +65,29 @@ type ApiResponse = {
   h25_res_sanc?: ApiResolucion[];
 };
 
+type ApiResponse = ApiTablas & {
+  // Estructura de la API real
+  source?: 'api' | 'mock';
+  isMock?: boolean;
+  upstream?: UpstreamMetadata;
+  nombreEquipo?: string;
+  datosTablas?: ApiTablas;
+  sameEnvelopeTables?: ApiTablas;
+  nestedEnvelope?: ValidatedNestedEnvelope<ApiTablas>;
+};
+
 export default function TrackingSection() {
   const [folio, setFolio] = useState('');
   const [petition, setPetition] = useState<any | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [dataSource, setDataSource] = useState<'api' | 'mock' | null>(null);
+  const [upstream, setUpstream] = useState<UpstreamMetadata | null>(null);
+  const upstreamCode = upstream?.code ?? null;
+  const upstreamCodes = getUpstreamCodes(upstream);
+  const conflictSelection = upstream?.tableSources?.h25_denuncias_bas === 'nested'
+    ? 'el snapshot anidado validado'
+    : 'la tabla de la raíz';
 
   // Guarda últimos folios consultados en este navegador
   const saveFolioLocally = (folioNumber: number) => {
@@ -108,6 +119,7 @@ export default function TrackingSection() {
     setError(null);
     setPetition(null);
     setDataSource(null);
+    setUpstream(null);
 
     if (!folioClean) {
       setError('Ingresa un folio para poder buscar tu denuncia.');
@@ -134,20 +146,37 @@ export default function TrackingSection() {
 
       const raw: ApiResponse = await res.json();
 
-      const source = raw.source === 'api' ? 'api' : 'mock';
+      // El endpoint marca explícitamente cuándo sirve datos de ejemplo y por qué.
+      const source = raw.isMock === true || raw.source !== 'api' ? 'mock' : 'api';
       setDataSource(source);
 
-      // 👉 AQUÍ estaba el problema:
-      // cuando viene de la API real, las tablas están en raw.datosTablas
-      const tablas: any = (raw as any).datosTablas ?? raw;
+      // Tracking recupera la preferencia nested de la versión base solo con un
+      // snapshot validado completo; el fallback conserva la selección actual.
+      const fallbackTablas: ApiTablas = raw.upstream?.tableSources
+        ? raw
+        : (raw.datosTablas ?? raw);
+      const view = selectViewEnvelope(raw.nestedEnvelope, fallbackTablas, raw.upstream);
+      const tablas = view.tables;
+      setUpstream(view.upstream ?? null);
+
+      const delMismoSobre = <K extends keyof ApiTablas,>(
+        tabla: K,
+      ): ApiTablas[K] | undefined =>
+        selectViewTable<ApiTablas, ApiTablas[K]>(
+          view,
+          tabla,
+          tablas[tabla],
+          raw.sameEnvelopeTables?.[tabla],
+        );
 
       const basicosList: ApiDenunciaBasica[] = tablas.h25_denuncias_bas ?? [];
+      // Un folio coincidente no basta para unir snapshots distintos.
       const spList: ApiServidorPublico[] =
-        tablas.h25_sp ?? tablas.h25_datos_sp ?? [];
-      const denuncianteList: ApiDenunciante[] = tablas.h25_denunc_anon ?? [];
-      const faltaList: ApiFaltaClasif[] = tablas.h25_falta_clasif ?? [];
-      const procList: ApiProcInv[] = tablas.h25_proc_inv ?? [];
-      const resolList: ApiResolucion[] = tablas.h25_res_sanc ?? [];
+        delMismoSobre('h25_sp') ?? delMismoSobre('h25_datos_sp') ?? [];
+      const denuncianteList: ApiDenunciante[] = delMismoSobre('h25_denunc_anon') ?? [];
+      const faltaList: ApiFaltaClasif[] = delMismoSobre('h25_falta_clasif') ?? [];
+      const procList: ApiProcInv[] = delMismoSobre('h25_proc_inv') ?? [];
+      const resolList: ApiResolucion[] = delMismoSobre('h25_res_sanc') ?? [];
 
       // Buscar la denuncia por folio
       const basicos = basicosList.find((d) => d.folio_id === folioNumber);
@@ -307,15 +336,62 @@ export default function TrackingSection() {
           </form>
 
           {dataSource && (
-            <p className="mt-3 text-xs text-[#6B7280]">
-             
-              <span className="font-semibold">
-                {dataSource === 'api'
-                  ? ''
-                  : ''}
-              </span>
-              .
-            </p>
+            <div
+              role="status"
+              className={
+                dataSource === 'api' && upstreamCodes.length === 0
+                  ? 'mt-3 text-xs text-[#6B7280]'
+                  : 'mt-3 text-xs bg-amber-50 border border-amber-200 text-amber-900 px-3 py-2 rounded'
+              }
+            >
+              {dataSource === 'mock' ? (
+                <>
+                  <strong>Aviso:</strong> la consulta al sistema institucional no
+                  está disponible{upstreamCode ? ` (${upstreamCode})` : ''}, así que
+                  este resultado muestra <strong>datos de ejemplo</strong>. No
+                  corresponde a una denuncia real.
+                </>
+              ) : upstreamCodes.length > 0 ? (
+                <div className="space-y-1">
+                  {upstreamCodes.includes('PARTIAL_TABLES') && (
+                    <p>
+                      <strong>Aviso:</strong> respuesta incompleta del sistema
+                      institucional (PARTIAL_TABLES): faltan algunas tablas y este
+                      resultado puede estar incompleto.
+                    </p>
+                  )}
+                  {upstreamCodes.includes('PARTIAL_ROWS') && (
+                    <p>
+                      <strong>Aviso:</strong> algunas filas inválidas se omitieron
+                      (PARTIAL_ROWS); se conservaron las filas válidas y este resultado
+                      puede estar incompleto.
+                    </p>
+                  )}
+                  {upstreamCodes.includes('CONFLICTING_TABLES') && (
+                    <p>
+                      <strong>Aviso:</strong> se encontraron tablas válidas con
+                      contenido distinto (CONFLICTING_TABLES); se seleccionaron los
+                      datos de {conflictSelection}.
+                    </p>
+                  )}
+                  {upstreamCodes.includes('MIXED_ENVELOPES') && (
+                    <p>
+                      <strong>Aviso:</strong> hay datos relacionados de otro envelope
+                      (MIXED_ENVELOPES); solo se usan los del mismo sobre que la denuncia.
+                    </p>
+                  )}
+                  {!upstreamCodes.some((code) =>
+                    ['PARTIAL_TABLES', 'PARTIAL_ROWS', 'CONFLICTING_TABLES', 'MIXED_ENVELOPES'].includes(code),
+                  ) && (
+                    <p>
+                      <strong>Aviso:</strong> respuesta con advertencias ({upstreamCodes.join(', ')}).
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <>Resultado obtenido del sistema institucional.</>
+              )}
+            </div>
           )}
 
           {error && (

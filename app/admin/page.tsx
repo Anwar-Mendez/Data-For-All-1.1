@@ -1,20 +1,53 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import AdminNavbar from "@/components/admin-navbar"
 import AdminSidebar from "@/components/admin-sidebar"
 import Petitions from "@/components/admin/petitions"
 import Metrics from "@/components/admin/metrics"
 import { Card } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
+import {
+  getUpstreamCodes,
+  selectViewEnvelope,
+  selectViewTable,
+  type UpstreamMetadata,
+  type ValidatedNestedEnvelope,
+} from "@/lib/nucleo-provenance"
+
+const RECENT_FOLIOS_KEY = "df4_recent_folios"
+
+/** Suspende la re-lectura cuando otro documento actualiza el almacén. */
+function subscribeRecentFolios(onChange: () => void) {
+  window.addEventListener("storage", onChange)
+  return () => window.removeEventListener("storage", onChange)
+}
+
+function readRecentFolios(): string {
+  try {
+    return window.localStorage.getItem(RECENT_FOLIOS_KEY) ?? "[]"
+  } catch {
+    return "[]"
+  }
+}
+
+function parseRecentFolios(raw: string): number[] {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((value): value is number => typeof value === "number")
+  } catch {
+    return []
+  }
+}
 
 type H25ServidorPublico = {
-  id_sp: number
+  id_sp?: number
   denuncia_id: number
   organismo_alcaldia: string
   cargo_grado_servidor: string
-  tipo_de_falta: string
-  unidad_investigadora: string
+  tipo_de_falta?: string
+  unidad_investigadora?: string
 }
 
 type H25Denunciante = {
@@ -34,14 +67,14 @@ type H25FaltaClasif = {
   id_falta: number
   denuncia_id: number
   tipo_falta: string
-  area_proyecto_vinculado: string
+  area_proyecto_vinculado?: string
 }
 
 type H25ProcesoInv = {
   id_proceso: number
   denuncia_id: number
-  plazos_legales_dias: number
-  medidas_cautelares: string
+  plazos_legales_dias?: number
+  medidas_cautelares?: string
 }
 
 type H25Resolucion = {
@@ -54,6 +87,8 @@ type H25Resolucion = {
 }
 
 type ApiResponse = {
+  isMock?: boolean
+  upstream?: UpstreamMetadata
   h25_sp?: H25ServidorPublico[]
   h25_denunc_anon?: H25Denunciante[]
   h25_denuncias_bas?: H25DenunciaBasica[]
@@ -89,23 +124,46 @@ async function obtenerDatosDesdeApi(): Promise<ApiResponse> {
     throw new Error("No se pudieron cargar los datos de la API");
   }
 
-  // 👇 Igual que en TrackingSection: soporta API real y MOCK_DATA
-  const raw: any = await res.json();
+  const raw = (await res.json()) as ApiResponse & {
+    datosTablas?: Record<string, unknown>;
+    sameEnvelopeTables?: Record<string, unknown>;
+    nestedEnvelope?: ValidatedNestedEnvelope<Record<string, unknown>>;
+  };
 
-  // Si viene de la API real → los datos van en raw.datosTablas
-  // Si viene del mock → vienen directo en raw
-  const tablas = raw.datosTablas ?? raw;
+  // Admin recupera la preferencia nested de la versión base solo cuando el
+  // gateway validó un snapshot completo. En los demás casos conserva root-first.
+  const fallbackTablas = (raw.upstream?.tableSources
+    ? raw
+    : (raw.datosTablas ?? raw)) as Record<string, unknown>;
+  const view = selectViewEnvelope(raw.nestedEnvelope, fallbackTablas, raw.upstream);
+  const tablas = view.tables;
+  const upstream = view.upstream;
+  const valorDelMismoSobre = (tabla: string) =>
+    selectViewTable(
+      view,
+      tabla,
+      tablas[tabla],
+      raw.sameEnvelopeTables?.[tabla],
+    );
 
-  const h25_sp: H25ServidorPublico[] =
-    tablas.h25_sp ?? tablas.h25_datos_sp ?? [];
+  // No se enriquece una denuncia con una tabla de otro envelope: un folio
+  // coincidente no demuestra que ambos snapshots describen el mismo caso.
+  const h25_sp = (valorDelMismoSobre("h25_sp") ??
+    valorDelMismoSobre("h25_datos_sp") ??
+    []) as H25ServidorPublico[];
 
   return {
+    // La procedencia viaja junto a las tablas: sin estos campos el panel no
+    // puede avisar de que las cifras son de ejemplo (isMock:false explícito
+    // cuando la respuesta viene de la API real).
+    isMock: raw.isMock === true,
+    upstream: upstream ?? { ok: raw.isMock !== true, code: undefined },
     h25_sp,
-    h25_denunc_anon: tablas.h25_denunc_anon ?? [],
-    h25_denuncias_bas: tablas.h25_denuncias_bas ?? [],
-    h25_falta_clasif: tablas.h25_falta_clasif ?? [],
-    h25_proc_inv: tablas.h25_proc_inv ?? [],
-    h25_res_sanc: tablas.h25_res_sanc ?? [],
+    h25_denunc_anon: (valorDelMismoSobre("h25_denunc_anon") ?? []) as H25Denunciante[],
+    h25_denuncias_bas: (tablas.h25_denuncias_bas ?? []) as H25DenunciaBasica[],
+    h25_falta_clasif: (valorDelMismoSobre("h25_falta_clasif") ?? []) as H25FaltaClasif[],
+    h25_proc_inv: (valorDelMismoSobre("h25_proc_inv") ?? []) as H25ProcesoInv[],
+    h25_res_sanc: (valorDelMismoSobre("h25_res_sanc") ?? []) as H25Resolucion[],
   };
 }
 
@@ -135,7 +193,24 @@ export default function AdminPage() {
   const [apiData, setApiData] = useState<ApiResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [recentFolios, setRecentFolios] = useState<number[]>([])
+  const [upstream, setUpstream] = useState<UpstreamMetadata | null>(null)
+  const [isMock, setIsMock] = useState(false)
+  const upstreamCode = upstream?.code ?? null
+  const upstreamCodes = getUpstreamCodes(upstream)
+  const conflictSelection = upstream?.tableSources?.h25_denuncias_bas === "nested"
+    ? "el snapshot anidado validado"
+    : "la tabla de la raíz"
+  // Folios guardados en localStorage (desde TrackingSection).
+  // Se leen como almacén externo para no hacer setState dentro de un efecto.
+  const recentFoliosRaw = useSyncExternalStore(
+    subscribeRecentFolios,
+    readRecentFolios,
+    () => "[]"
+  )
+  const recentFolios = useMemo(
+    () => parseRecentFolios(recentFoliosRaw),
+    [recentFoliosRaw]
+  )
 
   // Datos desde la API
   useEffect(() => {
@@ -145,6 +220,10 @@ export default function AdminPage() {
         const data = await obtenerDatosDesdeApi()
         setApiData(data)
         setError(null)
+        // Se marca el origen: si el gateway responde con ejemplos, el panel no
+        // debe presentarlos como cifras institucionales.
+        setIsMock(data.isMock === true)
+        setUpstream(data.upstream ?? null)
       } catch (err) {
         console.error(err)
         setError("No se pudieron cargar los datos de la API. Se mostrará información limitada.")
@@ -154,21 +233,6 @@ export default function AdminPage() {
     }
 
     fetchData()
-  }, [])
-
-  // Folios guardados en localStorage (desde TrackingSection)
-  useEffect(() => {
-    if (typeof window === "undefined") return
-    try {
-      const raw = window.localStorage.getItem("df4_recent_folios")
-      if (!raw) return
-      const parsed = JSON.parse(raw)
-      if (Array.isArray(parsed)) {
-        setRecentFolios(parsed.filter((v) => typeof v === "number"))
-      }
-    } catch (err) {
-      console.error("No se pudieron leer los folios guardados localmente", err)
-    }
   }, [])
 
   // Enriquecer denuncias con info de otras tablas
@@ -289,6 +353,60 @@ export default function AdminPage() {
 
               {loading && <p className="text-sm text-secondary">Cargando datos de la API...</p>}
               {error && !loading && <p className="text-sm text-red-600">{error}</p>}
+
+              {(isMock || upstreamCodes.length > 0) && !loading && (
+                <div
+                  role="status"
+                  className="bg-amber-50 border border-amber-200 text-amber-900 px-4 py-3 rounded text-sm"
+                >
+                  {isMock ? (
+                    <>
+                      <strong>Aviso: datos de ejemplo.</strong> El sistema institucional
+                      no respondió{upstreamCode ? ` (${upstreamCode})` : ""}; las cifras y
+                      expedientes de este panel son simulados.
+                    </>
+                  ) : (
+                    <div className="space-y-1">
+                      {upstreamCodes.includes("PARTIAL_TABLES") && (
+                        <p>
+                          <strong>Aviso: respuesta incompleta</strong> (PARTIAL_TABLES):
+                          faltan tablas del sistema institucional y algunas cifras pueden
+                          estar incompletas.
+                        </p>
+                      )}
+                      {upstreamCodes.includes("PARTIAL_ROWS") && (
+                        <p>
+                          <strong>Aviso: filas omitidas</strong> (PARTIAL_ROWS):
+                          algunas filas inválidas se descartaron; se conservaron las filas
+                          válidas de esas tablas.
+                        </p>
+                      )}
+                      {upstreamCodes.includes("CONFLICTING_TABLES") && (
+                        <p>
+                          <strong>Aviso: tablas en conflicto</strong> (CONFLICTING_TABLES):
+                          se encontraron tablas válidas con contenido distinto en la raíz y
+                          en datosTablas; se seleccionaron los datos de {conflictSelection}.
+                        </p>
+                      )}
+                      {upstreamCodes.includes("MIXED_ENVELOPES") && (
+                        <p>
+                          <strong>Aviso: tablas de otro origen</strong> (MIXED_ENVELOPES):
+                          hay tablas relacionadas en envelopes distintos; solo se usan las
+                          del mismo sobre que las denuncias.
+                        </p>
+                      )}
+                      {!upstreamCodes.some((code) =>
+                        ["PARTIAL_TABLES", "PARTIAL_ROWS", "CONFLICTING_TABLES", "MIXED_ENVELOPES"].includes(code),
+                      ) && (
+                        <p>
+                          <strong>Aviso: respuesta con advertencias</strong> (
+                          {upstreamCodes.join(", ")}). Revisa la procedencia de los datos.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {!loading && (
                 <>
@@ -417,7 +535,9 @@ export default function AdminPage() {
                         <div className="pt-4 border-t border-border mt-4 space-y-3">
                           <div>
                             <p className="text-xs text-secondary mb-1">
-                              Los datos mostrados se obtienen directamente de la API oficial.
+                              {isMock
+                                ? "Los datos mostrados son de ejemplo: la API oficial no respondió."
+                                : "Los datos mostrados se obtienen directamente de la API oficial."}
                             </p>
                             <p className="text-xs text-secondary">
                               Este panel es un resumen visual; el detalle completo puede verse en otros módulos.

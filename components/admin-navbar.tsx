@@ -3,35 +3,35 @@
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 
 export default function AdminNavbar() {
   const router = useRouter();
+  const [logoutError, setLogoutError] = useState(false);
 
   const handleGoHome = () => {
     // Solo navegar al inicio, NO tocar sesión
     router.push("/");
   };
 
-  const handleLogout = () => {
-    // 1) Limpiar localStorage (login tipo /login)
-    if (typeof window !== "undefined") {
-      window.localStorage.removeItem("dfa_logged_in");
-      window.localStorage.removeItem("dfa_user_email");
+  const handleLogout = async () => {
+    setLogoutError(false);
+
+    try {
+      const res = await fetch("/api/auth/logout", { method: "POST" });
+
+      if (!res.ok) {
+        setLogoutError(true);
+        return;
+      }
+    } catch {
+      setLogoutError(true);
+      return;
     }
 
-    // 2) Limpiar cookies (signup tipo /signup)
-    const expire = (name: string) => {
-      document.cookie = `${name}=; path=/; max-age=0`;
-    };
-
-    expire("auth-token");
-    expire("user-email");
-    expire("user-name");
-    expire("user-role");
-
-    // 3) Mandar a la página principal
     router.push("/");
+    router.refresh();
   };
 
   return (
@@ -80,6 +80,15 @@ export default function AdminNavbar() {
           </Button>
         </div>
       </nav>
+
+      {logoutError && (
+        <p
+          role="alert"
+          className="bg-red-50 border-t border-red-200 text-red-700 text-sm text-center py-2 px-4"
+        >
+          No se pudo cerrar la sesión. Tu sesión sigue activa; inténtalo de nuevo.
+        </p>
+      )}
     </header>
   );
 }

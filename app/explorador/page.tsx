@@ -214,7 +214,7 @@ export default function ExploradorPage() {
                         <div className="text-xs text-secondary text-right">
                           {new Date(denuncia.fecha_emision).toLocaleDateString("es-MX")}
                         </div>
-                        <Link href={`/denuncia/${denuncia.folio_id}`}>
+                        <Link href={`/denuncias/${denuncia.folio_id}`}>
                           <Button size="sm" variant="outline">
                             Ver detalle
                           </Button>

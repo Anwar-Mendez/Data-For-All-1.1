@@ -1,7 +1,9 @@
-// Tipos para los datos de la API de denuncias
+// Tipos de las fixtures y de DenunciaCompleta para las vistas de detalle.
+// El contrato validado del gateway vive en lib/nucleo-schema.ts: no mezclar
+// ambos contratos al cablear una respuesta externa a estas vistas.
 
 export interface ServidorPublicoImplicado {
-  id_sp: number
+  id_sp?: number
   denuncia_id: number
   organismo_alcaldia: string
   cargo_grado_servidor: string
@@ -24,13 +26,13 @@ export interface DenunciaBasica {
 export interface FaltaClasificacion {
   denuncia_id: number
   tipo_falta: "Corrupcion" | "Etica" | "Abuso de autoridad" | "Negligencia" | "Otra"
-  area_proyecto_vinculado: string
+  area_proyecto_vinculado?: string
 }
 
 export interface ProcesoInvestigacion {
   denuncia_id: number
-  plazos_legales_dias: number
-  medidas_cautelares: "Suspension temporal" | "Reasignacion" | "Ninguna"
+  plazos_legales_dias?: number
+  medidas_cautelares?: "Suspension temporal" | "Reasignacion" | "Ninguna"
 }
 
 export interface ResolucionSancion {

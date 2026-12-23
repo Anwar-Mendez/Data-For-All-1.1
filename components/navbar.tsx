@@ -5,6 +5,7 @@ import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
+import { lookupSession } from "@/lib/session-client";
 
 const navLinks = [
   {
@@ -25,44 +26,72 @@ const navLinks = [
   },
 ];
 
+type SessionStatus = "loading" | "authenticated" | "anonymous" | "error";
+
 export default function Navbar() {
   const pathname = usePathname();
   const router = useRouter();
-  const [isLoggedIn, setIsLoggedIn] = useState(false);
+  const [sessionStatus, setSessionStatus] = useState<SessionStatus>("loading");
+  const [sessionRetry, setSessionRetry] = useState(0);
+  const isLoggedIn = sessionStatus === "authenticated";
+  const sessionLookupFailed = sessionStatus === "error";
 
   // NUEVO: estado para el menú móvil
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [logoutError, setLogoutError] = useState(false);
 
-  // Detectar sesión (cookies + localStorage)
+  // La cookie de sesión es HttpOnly, así que no se puede leer desde JS:
+  // se consulta al servidor en cada cambio de ruta.
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    let cancelled = false;
 
-    const hasLocal = window.localStorage.getItem("dfa_logged_in") === "1";
-
-    const cookies = typeof document !== "undefined" ? document.cookie : "";
-    const hasCookie = cookies.includes("auth-token=");
-
-    setIsLoggedIn(hasLocal || hasCookie);
-  }, [pathname]);
-
-  const handleLogout = () => {
-    if (typeof window !== "undefined") {
-      window.localStorage.removeItem("dfa_logged_in");
-      window.localStorage.removeItem("dfa_user_email");
+    async function loadSession() {
+      try {
+        const authenticated = await lookupSession();
+        if (!cancelled) {
+          setSessionStatus(authenticated ? "authenticated" : "anonymous");
+        }
+      } catch {
+        // La cookie puede seguir siendo válida: no confirmar un signed-out
+        // cuando lo que falló fue la consulta.
+        if (!cancelled) setSessionStatus("error");
+      }
     }
 
-    const expire = (name: string) => {
-      document.cookie = `${name}=; path=/; max-age=0`;
+    void loadSession();
+
+    return () => {
+      cancelled = true;
     };
+  }, [pathname, sessionRetry]);
 
-    expire("auth-token");
-    expire("user-email");
-    expire("user-name");
-    expire("user-role");
+  const handleLogout = async () => {
+    setLogoutError(false);
 
-    setIsLoggedIn(false);
+    try {
+      const res = await fetch("/api/auth/logout", { method: "POST" });
+
+      // Solo se da por cerrada la sesión cuando el servidor confirma que
+      // borró la cookie. Si no, la cookie HttpOnly sigue viva y /admin
+      // seguiría admitiendo al siguiente usuario de este navegador.
+      if (!res.ok) {
+        setLogoutError(true);
+        return;
+      }
+    } catch {
+      setLogoutError(true);
+      return;
+    }
+
+    setSessionStatus("anonymous");
     setIsMenuOpen(false);
     router.push("/");
+    router.refresh();
+  };
+
+  const retrySessionLookup = () => {
+    setSessionStatus("loading");
+    setSessionRetry((value) => value + 1);
   };
 
   const toggleMenu = () => setIsMenuOpen((prev) => !prev);
@@ -221,6 +250,34 @@ export default function Navbar() {
             )}
           </div>
         </div>
+      )}
+
+      {sessionLookupFailed && (
+        <div
+          role="alert"
+          className="bg-amber-50 border-t border-amber-200 text-amber-900 text-sm text-center py-2 px-4 flex flex-col sm:flex-row items-center justify-center gap-2"
+        >
+          <p>
+            No se pudo comprobar el estado de la sesión. Si ya habías iniciado
+            sesión, la cookie puede seguir activa.
+          </p>
+          <button
+            type="button"
+            onClick={retrySessionLookup}
+            className="px-3 py-1 rounded-full border border-amber-500 font-semibold hover:bg-amber-100 transition"
+          >
+            Reintentar
+          </button>
+        </div>
+      )}
+
+      {logoutError && (
+        <p
+          role="alert"
+          className="bg-red-50 border-t border-red-200 text-red-700 text-sm text-center py-2 px-4"
+        >
+          No se pudo cerrar la sesión. Tu sesión sigue activa; inténtalo de nuevo.
+        </p>
       )}
     </header>
   );
